@@ -1809,7 +1809,10 @@ export default function App() {
         <div
           className="selection-actions selection-ask"
           style={{
-            left: Math.min(Math.max(8, pending.rect.left), window.innerWidth - 448),
+            left: Math.min(
+              Math.max(287, pending.rect.left + pending.rect.width / 2),
+              window.innerWidth - 198,
+            ),
             top:
               pending.rect.top < 56
                 ? Math.min(
@@ -1817,7 +1820,8 @@ export default function App() {
                     window.innerHeight - 48,
                   )
                 : Math.max(8, pending.rect.top - 8),
-            transform: pending.rect.top < 56 ? 'none' : 'translateY(-100%)',
+            transform:
+              pending.rect.top < 56 ? 'translateX(-60%)' : 'translateX(-60%) translateY(-100%)',
           }}
         >
           <input
@@ -1838,19 +1842,19 @@ export default function App() {
             }}
           />
           <button
-            className="selection-copy"
-            onClick={() => void copySelection()}
-            title={t('复制选中内容')}
-          >
-            {copiedSelection ? t('已复制') : t('复制')}
-          </button>
-          <button
             className="ask-submit"
             onClick={submitSelectionAsk}
             disabled={!askDraft.trim()}
             title={t('基于这段内容提问')}
           >
             {t('提问')}
+          </button>
+          <button
+            className="selection-copy"
+            onClick={() => void copySelection()}
+            title={t('复制选中内容')}
+          >
+            {copiedSelection ? t('已复制') : t('复制')}
           </button>
           <button className="explain-btn" onClick={openCard} title={t('不用提问，直接解释这段内容')}>
             {t('解释')}
