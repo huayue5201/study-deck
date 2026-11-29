@@ -158,6 +158,19 @@ function resolveLevel(profile: CardProfile, preferred?: string | null): string {
   return profile.levels[0]?.id ?? 'can_tune'
 }
 
+/**
+ * 切模板时档位怎么跟随：两套模板的档位 id 不同（can_tune vs use），
+ * 按相对位置映射（第一档→第一档，最后一档→最后一档），保留用户原本的深度意图。
+ */
+function mapLevelAcrossProfiles(from: CardProfile, level: string | null | undefined, to: CardProfile): string {
+  if (!to.levels.length) return level ?? ''
+  const fromIndex = from.levels.findIndex((item) => item.id === level)
+  if (fromIndex < 0) return resolveLevel(to)
+  const ratio = from.levels.length > 1 ? fromIndex / (from.levels.length - 1) : 0
+  const target = Math.round(ratio * (to.levels.length - 1))
+  return to.levels[Math.max(0, Math.min(target, to.levels.length - 1))].id
+}
+
 /** 解释卡只有在没有追问历史时才能复用；追问过就另开一张，避免解释继承追问。 */
 function isPureExplanation(card: { kind?: string | null; answer: string }): boolean {
   return (card.kind ?? 'explain') === 'explain' && !card.answer.includes('**追问：**')
@@ -374,6 +387,7 @@ export default function App() {
           id: record.id,
           anchor: record.anchor,
           kind: record.kind ?? 'explain',
+          profileId: record.profile_id ?? null,
           level: record.level ?? '',
           question: record.question,
           answer: record.answer,
@@ -522,6 +536,13 @@ export default function App() {
   const sessionProfile = useMemo(
     () => profiles.find((item) => item.id === sessionProfileId) ?? activeProfile,
     [profiles, sessionProfileId, activeProfile],
+  )
+  /** 按卡的 profileId 解析出实际模板；解析不到就回落到会话模板 */
+  const profileOf = useCallback(
+    (profileId?: string | null): CardProfile =>
+      (profileId ? profiles.find((item) => item.id === profileId) : null) ??
+      sessionProfile,
+    [profiles, sessionProfile],
   )
   const [gateSkipped, setGateSkipped] = useState(false)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
@@ -994,6 +1015,8 @@ export default function App() {
       parentCardId?: string | null,
       parentText?: string | null,
       kind: CardKind = 'explain',
+      /** 这张卡使用的模板；null = 不套模板（ask 卡） */
+      profileId: string | null = null,
     ) => {
       const sid = sessionRef.current
       if (!sid) return
@@ -1007,6 +1030,7 @@ export default function App() {
             : '',
         streaming: true,
         kind,
+        profileId,
         level,
         question: text,
         sourceText,
@@ -1020,7 +1044,7 @@ export default function App() {
             text,
             anchor,
             kind,
-            profile_id: sessionProfile.id,
+            profile_id: profileId ?? undefined,
             level,
             locale: lang,
             card_id: existingCardId ?? undefined,
@@ -1083,7 +1107,7 @@ export default function App() {
         }
       }
     },
-    [sessionProfile.id, beginTool, finishTool, clearTool, lang, updateCard, relink],
+    [beginTool, finishTool, clearTool, lang, updateCard, relink],
   )
 
   const submitPromotion = useCallback(
@@ -1095,7 +1119,7 @@ export default function App() {
           session_id: sessionRef.current,
           card_id: promote.id,
           title,
-          depth_goal: depthForLevel(sessionProfile, promote.level),
+          depth_goal: depthForLevel(profileOf(promote.profileId), promote.level),
         })
         const view = await fetchSession(result.session_id)
         localStorage.setItem('studydeck.session', view.id)
@@ -1115,7 +1139,7 @@ export default function App() {
         setPromoting(false)
       }
     },
-    [promote, refreshSessions, refreshTopics],
+    [promote, profileOf, refreshSessions, refreshTopics],
   )
 
   const handleMouseUp = useCallback(() => {
@@ -1173,16 +1197,49 @@ export default function App() {
     }
   }, [])
 
+  /** 当前卡实际使用的模板（卡自身 profileId 优先，否则会话模板） */
+  const cardProfile = useMemo(() => profileOf(card?.profileId), [profileOf, card?.profileId])
+
+  /**
+   * 卡内切换模板：换模板等于换「怎么读这段内容」，所以按新模板重新生成一张
+   * （和换档同一条路径：同 anchor + 同 parent，服务端建新卡，前端 relink）。
+   */
+  const changeCardProfile = useCallback(
+    (profileId: string) => {
+      if (!card || card.streaming) return
+      const target = profileOf(profileId)
+      if (target.id === cardProfile.id) return
+      const level = mapLevelAcrossProfiles(cardProfile, card.level, target)
+      updateCard(card.localId, (current) => ({ ...current, saved: false }))
+      void runCard(
+        card.localId,
+        card.anchor,
+        level,
+        card.kind === 'ask' ? card.question : t('请解释这段内容。'),
+        card.id,
+        card.sourceText,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        'explain',
+        target.id,
+      )
+    },
+    [card, cardProfile, profileOf, runCard, t, updateCard],
+  )
+
   const saveCard = useCallback(async () => {
     // 流式中的答案不完整，别写进账本（服务端会自己持久化卡片正文）
     if (!card || card.streaming || !card.answer.trim() || card.saved) return
+    const owner = profileOf(card.profileId)
     try {
       await saveGlossary({
         term: suggestTerm(card.anchor.quote),
         gist: stripMarkdown(card.answer).slice(0, 160),
-        depth: depthForLevel(sessionProfile, card.level),
+        depth: depthForLevel(owner, card.level),
         anchor: card.anchor,
-        profile_id: card.kind === 'ask' ? undefined : sessionProfile.id,
+        profile_id: card.kind === 'ask' ? undefined : owner.id,
         level: card.level,
         parent_card_id: card.parentCardId ?? undefined,
         card_id: card.id ?? undefined,
@@ -1192,19 +1249,22 @@ export default function App() {
     } catch (err) {
       setError(String(err))
     }
-  }, [sessionProfile, card, glossaryOpen, query, refreshGlossary])
+  }, [profileOf, card, glossaryOpen, query, refreshGlossary])
 
   /** 在同一处内容上再问一个：在当前卡的父节点下新开一条兄弟分支 */
   const branchFrom = useCallback(
     (text: string) => {
       if (!card) return
       const parent = chain[activeIndex - 1] ?? null
-      const level = resolveLevel(sessionProfile, card.level)
+      // 兄弟分支沿用当前卡的模板，不要把跨模板的分支悄悄改回会话模板
+      const owner = profileOf(card.profileId)
+      const level = resolveLevel(owner, card.level)
       const node: OpenCardState = {
         localId: newLocalId(),
         id: null,
         anchor: card.anchor,
         kind: card.kind,
+        profileId: card.kind === 'ask' ? null : owner.id,
         level,
         answer: '',
         streaming: true,
@@ -1230,9 +1290,11 @@ export default function App() {
         undefined,
         node.parentCardId,
         node.parentText,
+        node.kind,
+        node.profileId,
       )
     },
-    [activeIndex, sessionProfile, addCard, card, chain, focusOn, runCard],
+    [activeIndex, profileOf, addCard, card, chain, focusOn, runCard],
   )
   /** 删除一张卡及其所有子卡；焦点退回最近的存活祖先 */
   const deleteNode = useCallback(
@@ -1304,6 +1366,7 @@ export default function App() {
       id: null,
       anchor,
       kind: 'ask',
+      profileId: null,
       level: resolveLevel(sessionProfile),
       answer: '',
       streaming: true,
@@ -1373,12 +1436,16 @@ export default function App() {
 
     // 2) 数据库里已有同一处划词（父卡已经有真实 id 才能可靠比对）
     if (!nestingFrom || parentCardId) {
-      const existing = sessionCardsRef.current.find(
-        (item) =>
-          item.session_id === sessionRef.current &&
-          sameAnchorRecord(item, anchor, parentCardId) &&
-          isPureExplanation(item),
-      )
+      // 同一处文字可能在不同模板下生成过多张（切模板会新建一张）：取最新的一张
+      const existing = sessionCardsRef.current
+        .filter(
+          (item) =>
+            item.session_id === sessionRef.current &&
+            sameAnchorRecord(item, anchor, parentCardId) &&
+            isPureExplanation(item),
+        )
+        .sort((a, b) => a.created_at.localeCompare(b.created_at))
+        .pop()
       if (existing) {
         if (land((item) => item.id === existing.id && isPureExplanation(item))) return
         // 不在内存树里：确认线程里没有追问，才复用首答；有追问就当作一张新卡
@@ -1401,7 +1468,10 @@ export default function App() {
             id: existing.id,
             anchor,
             kind: existing.kind ?? 'explain',
-            level: existing.level ?? resolveLevel(sessionProfile),
+            profileId: existing.profile_id ?? null,
+            level:
+              existing.level ??
+              resolveLevel(profileOf(existing.profile_id)),
             answer: reusedAnswer,
             streaming: false,
             // 有卡片不代表已记账：账本条目只由用户点「保存到账本」产生
@@ -1431,6 +1501,7 @@ export default function App() {
           id: null,
           anchor,
           kind: 'explain',
+          profileId: sessionProfile.id,
           level,
           answer: `**已有记录**（${sessionProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是账本里的旧结论。要重新讲一遍点「重新生成」。`,
           streaming: false,
@@ -1452,12 +1523,18 @@ export default function App() {
     }
 
     // 4) 新卡：先挂节点（有自己的 localId），再发起流式请求
-    const level = resolveLevel(sessionProfile)
+    // 嵌套展开继承父卡的模板：在翻译卡里划词，不该掉回技术模板
+    const inheritedProfile =
+      (nestingFrom?.profileId
+        ? profiles.find((item) => item.id === nestingFrom.profileId)
+        : null) ?? sessionProfile
+    const level = resolveLevel(inheritedProfile)
     const node: OpenCardState = {
       localId: newLocalId(),
       id: null,
       anchor,
       kind: 'explain',
+      profileId: inheritedProfile.id,
       level,
       answer: '',
       streaming: true,
@@ -1483,11 +1560,13 @@ export default function App() {
       undefined,
       parentCardId,
       nestingFrom?.answer ?? null,
+      'explain',
+      inheritedProfile.id,
     )
     } finally {
       openingRef.current = false
     }
-  }, [sessionProfile, addCard, card, cards, focusOn, pending, runCard, t])
+  }, [sessionProfile, profiles, profileOf, addCard, card, cards, focusOn, pending, runCard, t])
 
   /** 从账本恢复：切到卡片所属会话，把整条线程按原样重新挂出来 */
   const resumeCard = useCallback(
@@ -1499,6 +1578,7 @@ export default function App() {
           id: thread.card.id,
           anchor: thread.card.anchor,
           kind: thread.card.kind ?? 'explain',
+          profileId: thread.card.profile_id ?? null,
           level: thread.card.level ?? resolveLevel(sessionProfile, thread.card.depth),
           answer: threadToAnswer(thread.card.answer, thread.turns),
           streaming: false,
@@ -1871,7 +1951,9 @@ export default function App() {
         treeCards={treeCards}
         onFocusNode={focusOn}
         docked={docked}
-        profile={sessionProfile}
+        profile={cardProfile}
+        profiles={profiles}
+        onProfileChange={changeCardProfile}
         onClose={() => void closeCard()}
         onJump={(index) => void jumpToLayer(index)}
         onToggleDock={() => setPinned((value) => !value)}
@@ -1881,14 +1963,27 @@ export default function App() {
         onSelectInCard={handleMouseUp}
         onDepthChange={(level) => {
           if (!card) return
-          void runCard(card.localId, card.anchor, level, card.question, card.id, card.sourceText)
+          void runCard(
+            card.localId,
+            card.anchor,
+            level,
+            card.question,
+            card.id,
+            card.sourceText,
+            false,
+            undefined,
+            undefined,
+            undefined,
+            card.kind,
+            card.profileId,
+          )
         }}
         onFollowUp={(text) => {
           if (!card) return
           void runCard(
             card.localId,
             card.anchor,
-            resolveLevel(sessionProfile, card.level),
+            resolveLevel(cardProfile, card.level),
             text,
             card.id,
             card.sourceText,
@@ -1897,6 +1992,7 @@ export default function App() {
             undefined,
             undefined,
             card.kind,
+            card.profileId,
           )
         }}
         onSave={() => void saveCard()}
@@ -1906,7 +2002,7 @@ export default function App() {
           void runCard(
             card.localId,
             card.anchor,
-            resolveLevel(sessionProfile, card.level),
+            resolveLevel(cardProfile, card.level),
             card.kind === 'ask' ? card.question : t('请重新解释这段内容。'),
             card.id,
             card.sourceText,
@@ -1915,6 +2011,7 @@ export default function App() {
             undefined,
             undefined,
             card.kind,
+            card.profileId,
           )
         }}
         onPromote={() => {

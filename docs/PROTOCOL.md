@@ -167,6 +167,16 @@ macOS 上通过 `CFBundleURLTypes` 注册，`RunEvent::Opened` 接收；应用�
 
 卡片请求可以带 `profile_id` 与 `level`；两个都缺省时用当前默认模板的默认档。
 
+解析优先级（`crates/server/src/lib.rs` 的 `Mode::Card` 分支）：
+
+`profile`：请求显式 `profile_id` → 卡片自身 `card.profile_id` → 会话模板 → 全局默认
+`level`：请求显式 `level` → 卡片自身的 `level` → 模板默认档
+
+请求显式值排在最前，是为了支持**卡内切换模板**：卡片本来属于 `tech`，在卡里换成
+`language-en` 时前端会带新 `profile_id` + 映射后的 `level` 重新生成这张卡（同一处
+anchor、同一个父卡下新建一张，和换档走同一条路径）。卡内不做原地改写：答案的
+拆分范式变了，旧正文已经不对应新模板的小节。
+
 ```json
 {
   "id": "tech", "label": "编程 / 技术", "axis_label": "理解深度",

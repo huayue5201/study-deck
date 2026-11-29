@@ -1211,25 +1211,26 @@ fn begin_turn(state: &Arc<AppState>, spec: TurnSpec) -> Result<StartedTurn, Resp
             let card_profile = existing_card
                 .as_ref()
                 .and_then(|card| card.profile_id.as_deref());
-            // 优先级：卡片自身 → 会话模板 → 请求指定 → 全局默认
-            let profile = card_profile
+            // 优先级：请求显式指定（卡内切模板/换档）→ 卡片自身 → 会话模板 → 全局默认
+            let profile = spec
+                .profile_id
+                .as_deref()
                 .and_then(|id| state.profiles.get(id))
+                .or_else(|| {
+                    card_profile.and_then(|id| state.profiles.get(id))
+                })
                 .or_else(|| {
                     session_profile
                         .as_deref()
                         .and_then(|id| state.profiles.get(id))
                 })
-                .or_else(|| {
-                    spec.profile_id
-                        .as_deref()
-                        .and_then(|id| state.profiles.get(id))
-                })
                 .or_else(|| state.profiles.active())
                 .unwrap_or_else(CardProfile::builtin_tech);
-            let requested_level = existing_card
-                .as_ref()
-                .and_then(|card| card.level.as_deref())
-                .or(spec.level.as_deref());
+            // 档位同理：请求显式指定优先，否则沿用卡片上次用的档位
+            let requested_level = spec
+                .level
+                .as_deref()
+                .or_else(|| existing_card.as_ref().and_then(|card| card.level.as_deref()));
             let level = profile
                 .resolved_level(requested_level)
                 .map(|level| level.id.clone());

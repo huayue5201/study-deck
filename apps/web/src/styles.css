@@ -274,9 +274,9 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
   max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .crumb:hover { color: var(--text); background: rgba(255, 255, 255, 0.04); }
-.crumb.current { color: var(--text); background: rgba(225, 180, 106, 0.1); border-color: rgba(225, 180, 106, 0.28); }
+.crumb.current { color: var(--text); background: rgba(255, 255, 255, 0.05); border-color: var(--pc, rgba(225, 180, 106, 0.28)); }
 .crumb.home { color: var(--faint); }
-.crumb-num { color: var(--accent); font-size: 9.5px; margin-right: 4px; letter-spacing: 0.04em; }
+.crumb-num { color: var(--pc, var(--accent)); font-size: 9.5px; margin-right: 4px; letter-spacing: 0.04em; }
 .crumb-sep { color: var(--faint); font-size: 10px; }
 .crumb-group { position: relative; display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 /* 只有一层时完全不截断：允许换行，别把长标题折成「…」 */
@@ -398,7 +398,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 }
 .card::before {
   content: ""; position: absolute; inset: 0 0 auto; height: 3px;
-  background: linear-gradient(90deg, var(--accent), rgba(225, 180, 106, 0.15));
+  background: linear-gradient(90deg, var(--profile-color, var(--accent)), transparent);
   border-radius: 16px 16px 0 0;
 }
 @keyframes card-in {
@@ -430,6 +430,16 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
   border-radius: 10px; flex-wrap: nowrap; overflow: hidden;
   display: flex; align-items: center;
 }
+/* 模板切换器：和档位同一行，用模板色区分，避免挤占卡头 */
+.card-profile-select {
+  flex: 0 0 auto; max-width: 108px; margin-right: 4px;
+  border: 1px solid transparent; border-radius: 7px;
+  padding: 3px 5px; font: inherit; font-size: 11px; cursor: pointer; outline: none;
+}
+.card-profile-select:disabled { opacity: 0.55; cursor: default; }
+.card-depth.long .card-profile-select { width: 100%; max-width: none; margin: 0 0 2px; }
+.card-depth.with-profile .card-profile-select + select { min-width: 0; }
+.card-depth.with-profile button { padding: 4px 8px; }
 .card-depth button {
   border: 0; background: transparent; color: var(--muted);
   border-radius: 7px; padding: 4px 11px; font-size: 11.5px;

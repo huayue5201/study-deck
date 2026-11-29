@@ -3,6 +3,7 @@ import { renderMarkdown } from '../lib/markdown'
 import { useI18n } from '../lib/i18n'
 import { isImeComposing } from '../lib/ime'
 import type { Anchor, CardKind, CardProfile } from '../lib/types'
+import { profileColor, profileTint } from '../lib/profileColor'
 
 export interface OpenCardState {
   /** 稳定的客户端身份：id 还没回来时也能区分卡片 */
@@ -10,6 +11,8 @@ export interface OpenCardState {
   id: string | null
   anchor: Anchor
   kind: CardKind
+  /** 这张卡使用的模板 id；null = 手动问答卡（不套模板）或老数据 */
+  profileId: string | null
   level: string
   question: string
   answer: string
@@ -37,7 +40,12 @@ export interface CardProps {
   siblings: OpenCardState[]
   /** 整棵树的所有节点（dock 大纲用） */
   treeCards: OpenCardState[]
+  /** 当前卡实际使用的模板（已按 card.profileId 解析过） */
   profile: CardProfile
+  /** 可切换的模板列表（>1 时卡内才显示切换器） */
+  profiles: CardProfile[]
+  /** 卡内切换模板：重新按新模板生成当前这段 */
+  onProfileChange: (profileId: string) => void
   onClose: () => void
   /** 跳到链上第 index 层 */
   onJump: (index: number) => void
@@ -86,6 +94,8 @@ export function Card({
   siblings,
   treeCards,
   profile,
+  profiles,
+  onProfileChange,
   onClose,
   onJump,
   onFocusNode,
@@ -188,6 +198,9 @@ export function Card({
   }, [])
 
   const levels = profile.levels
+  const canSwitchProfile = card.kind !== 'ask' && profiles.length > 1
+  const cardTint = profileTint(profile.id, 0.13)
+  const cardLine = profileColor(profile.id)
   const selectedLevel =
     levels.find((level) => level.id === card.level) ??
     levels.find((level) => level.id === profile.default_level) ??
@@ -565,6 +578,7 @@ export function Card({
         style={
           {
             '--enter-origin': enterOrigin,
+            '--profile-color': cardLine,
             height: docked ? undefined : cardHeight ?? undefined,
           } as React.CSSProperties
         }
@@ -660,8 +674,9 @@ export function Card({
             <span className="crumb-sep">›</span>
             <button
               className={`crumb${index === activeIndex ? ' current' : ''}`}
+              style={{ '--pc': profileColor(node.profileId ?? profile.id) } as React.CSSProperties}
               onClick={() => onJump(index)}
-              title={`${node.anchor.quote}\n${node.question}`}
+              title={`${node.anchor.quote}\n${node.question}\n${t('模板')}：${profiles.find((item) => item.id === node.profileId)?.label ?? profile.label}`}
             >
               <span className="crumb-num">L{index + 1}</span>
               {labelOf(node, chain.length === 1 ? 80 : 20)}
@@ -673,6 +688,7 @@ export function Card({
             <span className="crumb-sep">›</span>
             <button
               className="crumb ahead"
+              style={{ '--pc': profileColor(node.profileId ?? profile.id) } as React.CSSProperties}
               onClick={() => onFocusNode(node.localId)}
               title={t('回到「{label}」', { label: labelOf(node, 40) })}
             >
@@ -723,26 +739,46 @@ export function Card({
         </div>
       )}
 
-      {card.kind !== 'ask' &&
-        (longList ? (
-          <div className="card-depth long">
+      {card.kind !== 'ask' && (
+        <div className={`card-depth${longList ? ' long' : ''}${canSwitchProfile ? ' with-profile' : ''}`}>
+          {canSwitchProfile && (
             <select
-              value={selectedLevel?.id ?? ''}
-              title={selectedLevel?.stop ?? profile.axis_label}
+              className="card-profile-select"
+              value={profile.id}
+              title={`${t('模板')}：${profile.label}`}
+              style={{
+                color: cardLine,
+                borderColor: profileTint(profile.id, 0.32),
+                background: cardTint,
+              }}
               disabled={card.streaming}
-              onChange={(event) => onDepthChange(event.target.value)}
+              onChange={(event) => onProfileChange(event.target.value)}
             >
-              {levels.map((level, index) => (
-                <option key={level.id} value={level.id} title={level.stop}>
-                  {index + 1}. {level.label}
+              {profiles.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
                 </option>
               ))}
             </select>
-            {selectedLevel && <span className="depth-hint">{selectedLevel.stop}</span>}
-          </div>
-        ) : (
-          <div className="card-depth">
-            {levels.map((level) => (
+          )}
+          {longList ? (
+            <>
+              <select
+                value={selectedLevel?.id ?? ''}
+                title={selectedLevel?.stop ?? profile.axis_label}
+                disabled={card.streaming}
+                onChange={(event) => onDepthChange(event.target.value)}
+              >
+                {levels.map((level, index) => (
+                  <option key={level.id} value={level.id} title={level.stop}>
+                    {index + 1}. {level.label}
+                  </option>
+                ))}
+              </select>
+              {selectedLevel && <span className="depth-hint">{selectedLevel.stop}</span>}
+            </>
+          ) : (
+            levels.map((level) => (
               <button
                 key={level.id}
                 className={selectedLevel?.id === level.id ? 'active' : ''}
@@ -752,9 +788,10 @@ export function Card({
               >
                 {level.label}
               </button>
-            ))}
-          </div>
-        ))}
+            ))
+          )}
+        </div>
+      )}
 
       <div className="card-body" ref={bodyRef} data-card-id={card.id ?? card.localId}
         onScroll={() => {
