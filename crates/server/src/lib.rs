@@ -2022,17 +2022,25 @@ async fn maintain_storage(State(state): State<Arc<AppState>>) -> impl IntoRespon
 /// 把线程压成给模型看的上下文；只用于续写，不落库。
 fn thread_history(turns: &[CardTurn]) -> String {
     let mut out = String::new();
+    let mut answered = false;
     for turn in turns {
         match turn.role {
             TurnRole::User => {
-                out.push_str("\n\n【追问】\n");
+                out.push_str(if answered {
+                    "\n\n【追问】\n"
+                } else {
+                    "\n\n【问题】\n"
+                });
                 out.push_str(turn.text.trim());
             }
             TurnRole::Assistant => {
-                out.push_str("\n\n【");
-                out.push_str(if out.is_empty() { "解释" } else { "回答" });
-                out.push_str("】\n");
+                out.push_str(if answered {
+                    "\n\n【回答】\n"
+                } else {
+                    "\n\n【解释】\n"
+                });
                 out.push_str(turn.text.trim());
+                answered = true;
             }
         }
         out.push('\n');

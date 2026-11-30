@@ -2,8 +2,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { renderMarkdown } from '../lib/markdown'
 import { useI18n } from '../lib/i18n'
 import { isImeComposing } from '../lib/ime'
-import type { Anchor, CardKind, CardProfile } from '../lib/types'
+import type { Anchor, CardKind, CardProfile, CardTurn } from '../lib/types'
 import { profileColor, profileTint } from '../lib/profileColor'
+import { CardDiscussion } from './CardDiscussion'
 
 export interface OpenCardState {
   /** 稳定的客户端身份：id 还没回来时也能区分卡片 */
@@ -15,7 +16,12 @@ export interface OpenCardState {
   profileId: string | null
   level: string
   question: string
+  /** 卡片原始首答；追问永远不写进这里 */
   answer: string
+  /** 首答之后在卡片里继续讨论的轮次 */
+  discussion: CardTurn[]
+  /** 从库里补出来的平级卡：讨论还在后台加载 */
+  threadLoaded?: boolean
   streaming: boolean
   saved: boolean
   promotedSessionId: string | null
@@ -118,13 +124,13 @@ export function Card({
   // 「在同一处再问一个」的内联输入
   const [branching, setBranching] = useState(false)
   const [branchDraft, setBranchDraft] = useState('')
-  // 长解释默认只露一个摘要，避免整张卡被正文撑满
-  const [expanded, setExpanded] = useState(false)
   const ref = useRef<HTMLDivElement | null>(null)
   const stackRef = useRef<HTMLDivElement | null>(null)
   const drag = useRef<{ dx: number; dy: number } | null>(null)
 
   const bodyRef = useRef<HTMLDivElement | null>(null)
+  // 划词只认原始正文；讨论区不能触发「就这段再展开」
+  const answerRef = useRef<HTMLDivElement | null>(null)
   // 流式跟随的开关：用户上翻就暂停，回到底部再恢复
   const followRef = useRef(true)
   const lastScrollRef = useRef(0)
@@ -152,7 +158,6 @@ export function Card({
     setDraft('')
     setBranching(false)
     setBranchDraft('')
-    setExpanded(false)
     // 只让「影子」淡出：卡片本身保持不透明，避免透出背后的聊天内容造成闪烁感
     if (previous) {
       setGhost(previous)
@@ -209,7 +214,8 @@ export function Card({
 
   const submit = () => {
     const text = draft.trim()
-    if (!text || card.streaming) return
+    // 首答未落库/仍在流式/讨论还没加载完时不能追问：否则没有稳定的卡片线程可续写
+    if (!text || card.streaming || !card.id || card.threadLoaded === false) return
     setDraft('')
     onFollowUp(text)
   }
@@ -503,18 +509,6 @@ export function Card({
       }px`
     : '50% 0%'
 
-  // 摘要优先在段落边界截断，避免把半句话/代码块直接切开
-  const PREVIEW_LIMIT = 280
-  const preview = useMemo(() => {
-    const text = card.answer.trim()
-    if (text.length <= PREVIEW_LIMIT) return null
-    const slice = text.slice(0, PREVIEW_LIMIT)
-    const para = slice.lastIndexOf('\n\n')
-    const line = slice.lastIndexOf('\n')
-    const cut = para >= 120 ? para : line >= 120 ? line : PREVIEW_LIMIT
-    return slice.slice(0, cut).trimEnd()
-  }, [card.answer])
-
   return (
     <div
       ref={stackRef}
@@ -587,12 +581,12 @@ export function Card({
           // 鼠标必须在正文里松开才算划词；点追问/档位/底部按钮时
           // 正文里残留的旧选区不能再弹出划词浮层
           const target = event.target as Node | null
-          if (!target || !bodyRef.current?.contains(target)) return
+          if (!target || !answerRef.current?.contains(target)) return
           const selection = window.getSelection()
           if (!selection || selection.isCollapsed || !selection.toString().trim()) return
-          // 只认卡片正文里的选区：避免点卡片时误用聊天区残留的选区
+          // 只认卡片原始正文里的选区：讨论区/输入框里的残留选区不能弹浮层
           const node = selection.anchorNode
-          if (!node || !bodyRef.current?.contains(node)) return
+          if (!node || !answerRef.current?.contains(node)) return
           onSelectInCard()
         }}
       >
@@ -809,33 +803,31 @@ export function Card({
           lastScrollRef.current = top
         }}
       >
-        <div
-          className="card-body-inner"
-          ref={innerRef}
-          dangerouslySetInnerHTML={{
-            __html: renderMarkdown(
-              card.answer
-                ? !expanded && preview
-                  ? `${preview}\n\n…`
-                  : card.answer
-                : card.streaming
-                  ? '…'
-                  : '',
-            ),
-          }}
-        />
+        <div className="card-body-inner" ref={innerRef}>
+          <div
+            className="card-answer"
+            ref={answerRef}
+            dangerouslySetInnerHTML={{
+              __html: renderMarkdown(
+                card.answer ? card.answer : card.streaming ? '…' : '',
+              ),
+            }}
+          />
+          <CardDiscussion turns={card.discussion} />
+        </div>
       </div>
-
-      {preview && (
-        <button className="card-expand" onClick={() => setExpanded((value) => !value)}>
-          {expanded ? t('收起') : t('展开全部')}
-        </button>
-      )}
 
       <div className="card-followup">
         <input
           value={draft}
-          placeholder={t('继续追问（仅限当前卡片上下文）')}
+          placeholder={
+            !card.id
+              ? t('等这张卡生成完成后可以继续追问')
+              : card.threadLoaded === false
+                ? t('正在加载卡片讨论…')
+                : t('继续追问（仅限当前卡片上下文）')
+          }
+          disabled={!card.id || card.threadLoaded === false}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter' && !isImeComposing(event)) {
@@ -844,7 +836,10 @@ export function Card({
             }
           }}
         />
-        <button onClick={submit} disabled={card.streaming || !draft.trim()}>
+        <button
+          onClick={submit}
+          disabled={card.streaming || !card.id || card.threadLoaded === false || !draft.trim()}
+        >
           {t('发送')}
         </button>
       </div>

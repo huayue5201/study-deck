@@ -632,19 +632,7 @@ impl Store {
     // ---------- messages ----------
 
     pub fn add_message(&self, message: &Message) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO messages (id, session_id, role, text, created_at, status, turn_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                message.id.as_str(),
-                message.session_id.as_str(),
-                message.role.as_str(),
-                message.text,
-                message.created_at.to_rfc3339(),
-                message.status.as_str(),
-                message.turn_id
-            ],
-        )?;
+        insert_message(&self.conn(), message)?;
         let _ = self.conn().execute(
             "UPDATE sessions SET updated_at = ?2 WHERE id = ?1",
             params![message.session_id.as_str(), message.created_at.to_rfc3339()],
@@ -952,32 +940,11 @@ impl Store {
     // ---------- 卡片线程（追问轮次） ----------
 
     pub fn card_turns(&self, card_id: &str) -> Result<Vec<CardTurn>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare(
-            "SELECT id, card_id, seq, role, text, level, profile_id, status, created_at
-             FROM card_turns WHERE card_id = ?1 ORDER BY seq ASC, rowid ASC",
-        )?;
-        let rows = stmt.query_map(params![card_id], map_turn)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        load_card_turns(&self.conn(), card_id)
     }
 
     pub fn add_card_turn(&self, turn: &CardTurn) -> Result<()> {
-        self.conn().execute(
-            "INSERT INTO card_turns (id, card_id, seq, role, text, level, profile_id, status, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                turn.id,
-                turn.card_id.as_str(),
-                turn.seq as i64,
-                turn.role.as_str(),
-                turn.text,
-                turn.level,
-                turn.profile_id,
-                turn.status.as_str(),
-                turn.created_at.to_rfc3339()
-            ],
-        )?;
-        Ok(())
+        insert_card_turn(&self.conn(), turn)
     }
 
     pub fn next_turn_seq(&self, card_id: &str) -> Result<u32> {
@@ -999,44 +966,7 @@ impl Store {
 
     /// 老卡片没有 card_turns：按旧的 answer 分隔符懒解析回填，保证账本恢复能拿到线程。
     pub fn ensure_card_turns(&self, card: &Card) -> Result<Vec<CardTurn>> {
-        let existing = self.card_turns(card.id.as_str())?;
-        if !existing.is_empty() || card.answer.trim().is_empty() {
-            return Ok(existing);
-        }
-        const SEP: &str = "\n\n---\n\n**追问：** ";
-        let now = card.created_at;
-        let mut turns: Vec<CardTurn> = Vec::new();
-        let mut seq = 0u32;
-        let mut push = |role: TurnRole, text: String| {
-            turns.push(CardTurn {
-                id: uuid::Uuid::new_v4().simple().to_string(),
-                card_id: card.id.clone(),
-                seq,
-                role,
-                text,
-                level: card.level.clone(),
-                profile_id: card.profile_id.clone(),
-                status: TurnStatus::Done,
-                created_at: now,
-            });
-            seq += 1;
-        };
-
-        let mut parts = card.answer.split(SEP);
-        let first = parts.next().unwrap_or_default().trim_end().to_string();
-        push(TurnRole::Assistant, first);
-        for part in parts {
-            let (question, answer) = match part.split_once("\n\n") {
-                Some((q, a)) => (q.trim().to_string(), a.trim_end().to_string()),
-                None => (part.trim().to_string(), String::new()),
-            };
-            push(TurnRole::User, question);
-            push(TurnRole::Assistant, answer);
-        }
-        for turn in &turns {
-            self.add_card_turn(turn)?;
-        }
-        Ok(turns)
+        load_or_backfill_card_turns(&self.conn(), card)
     }
 
     /// 删除一张卡片连同它的所有后代；账本里的遭遇记录保留，但不再指向已删卡片。
@@ -2147,6 +2077,21 @@ impl Store {
 
         let new_session = SessionId::new();
         let now = Utc::now().to_rfc3339();
+
+        // 专题会话带的是卡片原始首答 + 之后的讨论，不能把追问再混回首答里。
+        let turns = load_or_backfill_card_turns(&tx, &card)?;
+        let first_answer = turns
+            .iter()
+            .find(|turn| turn.role == TurnRole::Assistant)
+            .map(|turn| turn.text.clone())
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or_else(|| card.answer.clone());
+        let discussion_start = turns
+            .iter()
+            .position(|turn| turn.role == TurnRole::Assistant)
+            .map(|index| index + 1)
+            .unwrap_or(turns.len());
+
         tx.execute(
             "INSERT INTO sessions (id, title, created_at, updated_at, topic_id, profile_id)
              VALUES (?1, ?2, ?3, ?3, NULL,
@@ -2165,7 +2110,7 @@ impl Store {
             quote: card.anchor.quote.clone(),
             context,
             question: card.question.clone(),
-            answer: card.answer.clone(),
+            answer: first_answer,
             depth,
             metadata: metadata.unwrap_or_else(|| serde_json::json!({})),
         };
@@ -2190,6 +2135,21 @@ impl Store {
                 serde_json::to_string(&seed.metadata).unwrap_or_else(|_| "{}".into())
             ],
         )?;
+        // 专题会话要带着这张卡里的讨论一起长：把首答之后的轮次落成普通消息，
+        // 这样新会话的 history 和 UI 都能直接看到追问上下文。首答本身已经在 seed 里。
+        for turn in &turns[discussion_start..] {
+            if turn.text.trim().is_empty() {
+                continue;
+            }
+            let mut message = match turn.role {
+                TurnRole::User => Message::user(&new_session, turn.text.clone()),
+                TurnRole::Assistant => Message::assistant(&new_session, turn.text.clone()),
+            };
+            message.created_at = turn.created_at;
+            message.status = MessageStatus::Ok;
+            insert_message(&tx, &message)?;
+        }
+
         tx.execute(
             "INSERT OR REPLACE INTO session_links
                 (parent_session_id, child_session_id, card_id, kind, metadata, created_at)
@@ -2301,6 +2261,93 @@ fn map_card(row: &Row<'_>) -> rusqlite::Result<Card> {
             .flatten()
             .unwrap_or(0) as u32,
     })
+}
+
+fn load_card_turns(conn: &Connection, card_id: &str) -> Result<Vec<CardTurn>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, card_id, seq, role, text, level, profile_id, status, created_at
+         FROM card_turns WHERE card_id = ?1 ORDER BY seq ASC, rowid ASC",
+    )?;
+    let rows = stmt.query_map(params![card_id], map_turn)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn insert_card_turn(conn: &Connection, turn: &CardTurn) -> Result<()> {
+    conn.execute(
+        "INSERT INTO card_turns (id, card_id, seq, role, text, level, profile_id, status, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            turn.id,
+            turn.card_id.as_str(),
+            turn.seq as i64,
+            turn.role.as_str(),
+            turn.text,
+            turn.level,
+            turn.profile_id,
+            turn.status.as_str(),
+            turn.created_at.to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_message(conn: &Connection, message: &Message) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages (id, session_id, role, text, created_at, status, turn_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            message.id.as_str(),
+            message.session_id.as_str(),
+            message.role.as_str(),
+            message.text,
+            message.created_at.to_rfc3339(),
+            message.status.as_str(),
+            message.turn_id
+        ],
+    )?;
+    Ok(())
+}
+
+/// 老卡片没有 card_turns：按旧 answer 的分隔符解析回填，只回填 card_turns，不改 cards.answer。
+fn load_or_backfill_card_turns(conn: &Connection, card: &Card) -> Result<Vec<CardTurn>> {
+    let existing = load_card_turns(conn, card.id.as_str())?;
+    if !existing.is_empty() || card.answer.trim().is_empty() {
+        return Ok(existing);
+    }
+    const SEP: &str = "\n\n---\n\n**追问：** ";
+    let now = card.created_at;
+    let mut turns: Vec<CardTurn> = Vec::new();
+    let mut seq = 0u32;
+    let mut push = |role: TurnRole, text: String| {
+        turns.push(CardTurn {
+            id: uuid::Uuid::new_v4().simple().to_string(),
+            card_id: card.id.clone(),
+            seq,
+            role,
+            text,
+            level: card.level.clone(),
+            profile_id: card.profile_id.clone(),
+            status: TurnStatus::Done,
+            created_at: now,
+        });
+        seq += 1;
+    };
+
+    let mut parts = card.answer.split(SEP);
+    let first = parts.next().unwrap_or_default().trim_end().to_string();
+    push(TurnRole::Assistant, first);
+    for part in parts {
+        let (question, answer) = match part.split_once("\n\n") {
+            Some((q, a)) => (q.trim().to_string(), a.trim_end().to_string()),
+            None => (part.trim().to_string(), String::new()),
+        };
+        push(TurnRole::User, question);
+        push(TurnRole::Assistant, answer);
+    }
+    for turn in &turns {
+        insert_card_turn(conn, turn)?;
+    }
+    Ok(turns)
 }
 
 fn load_card(conn: &Connection, id: &str) -> Result<Option<Card>> {
@@ -2490,7 +2537,9 @@ fn parse_dt(value: &str) -> DateTime<Utc> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use studydeck_core::{Anchor, Card, CardId, CardKind, Depth, Message, Topic};
+    use studydeck_core::{
+        Anchor, Card, CardId, CardKind, CardTurn, Depth, Message, Topic, TurnRole, TurnStatus,
+    };
 
     #[test]
     fn maintain_cleans_orphans_but_keeps_live_usage() {
@@ -2596,6 +2645,45 @@ mod tests {
             created_at: Utc::now(),
         };
         store.add_card(&card).expect("card");
+        store
+            .add_card_turn(&CardTurn {
+                id: "turn-0".into(),
+                card_id: card.id.clone(),
+                seq: 0,
+                role: TurnRole::Assistant,
+                text: card.answer.clone(),
+                level: None,
+                profile_id: None,
+                status: TurnStatus::Done,
+                created_at: Utc::now(),
+            })
+            .expect("initial answer turn");
+        store
+            .add_card_turn(&CardTurn {
+                id: "turn-1".into(),
+                card_id: card.id.clone(),
+                seq: 2,
+                role: TurnRole::User,
+                text: "为什么会混叠？".into(),
+                level: None,
+                profile_id: None,
+                status: TurnStatus::Done,
+                created_at: Utc::now(),
+            })
+            .expect("user turn");
+        store
+            .add_card_turn(&CardTurn {
+                id: "turn-2".into(),
+                card_id: card.id.clone(),
+                seq: 3,
+                role: TurnRole::Assistant,
+                text: "因为高于奈奎斯特频率的分量会折回基带。".into(),
+                level: None,
+                profile_id: None,
+                status: TurnStatus::Done,
+                created_at: Utc::now(),
+            })
+            .expect("assistant turn");
 
         let promotion = store
             .promote_card(
@@ -2615,6 +2703,15 @@ mod tests {
         assert_eq!(promotion.seed.quote, "采样率");
         assert_eq!(promotion.seed.question, "请解释这段内容。");
         assert!(promotion.seed.source_session_id.as_str() == session.id.as_str());
+        // 专题会话要携带卡片里的讨论，而不是只带一张静态首答
+        let promoted_messages = store
+            .messages(&promotion.session_id)
+            .expect("promoted messages");
+        assert_eq!(promoted_messages.len(), 2);
+        assert_eq!(promoted_messages[0].role, Role::User);
+        assert_eq!(promoted_messages[0].text, "为什么会混叠？");
+        assert_eq!(promoted_messages[1].role, Role::Assistant);
+        assert!(promoted_messages[1].text.contains("奈奎斯特频率"));
         let again = store
             .promote_card(session.id.as_str(), card.id.as_str(), None, None, None)
             .expect("idempotent promote");
@@ -2628,6 +2725,59 @@ mod tests {
             .promote_card(session.id.as_str(), card.id.as_str(), None, None, None)
             .expect("re-promote after delete");
         assert_ne!(recreated.session_id, promotion.session_id);
+
+        drop(store);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn promote_card_splits_legacy_merged_answer() {
+        let path = std::env::temp_dir().join(format!(
+            "studydeck-promote-legacy-{}-{}.db",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let session = store.create_session().expect("session");
+        let assistant = Message::assistant(&session.id, "采样率决定离散化的下界。");
+        store.add_message(&assistant).expect("message");
+        let merged = concat!(
+            "采样率是每秒样本数。\n\n---\n\n**追问：** 为什么会混叠？\n\n",
+            "高于奈奎斯特频率的分量会折回基带。"
+        );
+        let card = Card {
+            id: CardId::new(),
+            session_id: session.id.clone(),
+            anchor: Anchor::new(assistant.id.clone(), 0, 3, "采样率"),
+            depth: Depth::CanDerive,
+            kind: CardKind::Explain,
+            question: "请解释这段内容。".into(),
+            answer: merged.into(),
+            promoted_session_id: None,
+            profile_id: None,
+            level: None,
+            parent_card_id: None,
+            stack_depth: 0,
+            created_at: Utc::now(),
+        };
+        store.add_card(&card).expect("card");
+
+        let promotion = store
+            .promote_card(session.id.as_str(), card.id.as_str(), None, None, None)
+            .expect("promote");
+        assert_eq!(promotion.seed.answer, "采样率是每秒样本数。");
+        let promoted_messages = store
+            .messages(&promotion.session_id)
+            .expect("promoted messages");
+        assert_eq!(promoted_messages.len(), 2);
+        assert_eq!(promoted_messages[0].role, Role::User);
+        assert_eq!(promoted_messages[0].text, "为什么会混叠？");
+        assert_eq!(promoted_messages[1].role, Role::Assistant);
+        assert!(promoted_messages[1].text.contains("奈奎斯特频率"));
+        // 回填只写 card_turns，不改原始 cards.answer
+        let stored = store.card_by_id(card.id.as_str()).unwrap().unwrap();
+        assert_eq!(stored.answer, merged);
 
         drop(store);
         let _ = std::fs::remove_file(path);
@@ -2734,7 +2884,6 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
-    #[test]
     #[test]
     fn usage_totals_are_aggregated_per_session() {
         let path = std::env::temp_dir().join(format!(

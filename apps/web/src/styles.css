@@ -469,14 +469,23 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
   color: var(--text-soft);
 }
 .card-body-inner { display: block; }
-.card-expand {
-  align-self: flex-start; margin: -2px 14px 6px; padding: 3px 0; border: 0;
-  background: none; color: var(--accent); font-size: 12px; cursor: pointer;
-}
-.card-expand:hover { text-decoration: underline; }
 .card-body :is(p, ul, ol) { margin: 0 0 8px; }
 .card-body :is(h1, h2, h3, h4) { font-family: var(--font-ui); }
 .card-body strong { color: #fff8e8; }
+
+/* 卡片讨论区：和主会话一样的消息排版，不是塞进正文的追问段落 */
+.card-chat {
+  margin-top: 16px; padding-top: 14px;
+  border-top: 1px solid var(--line);
+  display: flex; flex-direction: column;
+}
+.card-chat .msg { margin: 0 0 20px; }
+.card-chat .msg:last-child { margin-bottom: 0; }
+.card-chat .msg-assistant .msg-body { font-size: 14px; line-height: 1.8; }
+.card-chat .msg-user .msg-body { font-size: 13.5px; }
+.card-chat .msg-body :is(p, ul, ol) { margin-bottom: 10px; }
+.card-chat .msg-body :is(p, ul, ol):last-child { margin-bottom: 0; }
+.card-chat .msg-status { margin-top: 4px; font-size: 11px; }
 
 /* 切层：旧内容作为覆盖层淡出，卡片本体不重挂载（避免 card-in 重播） */
 .card-ghost {

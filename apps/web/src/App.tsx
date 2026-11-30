@@ -37,6 +37,7 @@ import {
 import { useI18n } from './lib/i18n'
 import { isImeComposing } from './lib/ime'
 import { readAnchor } from './lib/selection'
+import { cardHistoryText, cardThreadState, originalAnswer } from './lib/cardThread'
 import { stripMarkdown } from './lib/markdown'
 import {
   FALLBACK_PROFILE,
@@ -171,25 +172,17 @@ function mapLevelAcrossProfiles(from: CardProfile, level: string | null | undefi
   return to.levels[Math.max(0, Math.min(target, to.levels.length - 1))].id
 }
 
-/** 解释卡只有在没有追问历史时才能复用；追问过就另开一张，避免解释继承追问。 */
-function isPureExplanation(card: { kind?: string | null; answer: string }): boolean {
-  return (card.kind ?? 'explain') === 'explain' && !card.answer.includes('**追问：**')
-}
-
-/** 把 card_turns 还原成卡片正文：首答 + 每轮「追问/回答」，和流式时的拼接格式一致。 */
-function threadToAnswer(initial: string, turns: CardTurn[]): string {
-  if (!turns.length) return initial
-  const first = turns.find((turn) => turn.role === 'assistant')
-  let out = first?.text || initial
-  for (let i = 0; i < turns.length; i += 1) {
-    const turn = turns[i]
-    if (turn.role !== 'user') continue
-    const next = turns[i + 1]
-    const answer = next && next.role === 'assistant' ? next.text : ''
-    out += `\n\n---\n\n**追问：** ${turn.text}\n\n${answer}`
-    i += 1
-  }
-  return out
+/** 解释卡只有在没有讨论时才能复用；讨论属于那张卡自己的线程。 */
+function isReusableCard(card: {
+  kind?: string | null
+  discussion: unknown[]
+  threadLoaded?: boolean
+}): boolean {
+  return (
+    (card.kind ?? 'explain') === 'explain' &&
+    card.discussion.length === 0 &&
+    card.threadLoaded !== false
+  )
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -360,6 +353,8 @@ export default function App() {
 
   /** 这一层打开过、但已经删掉的卡：别再从缓存里捞回来 */
   const deletedIdsRef = useRef<Set<string>>(new Set())
+  /** 平级卡的讨论正在从库里补，避免流式重渲染时重复请求 */
+  const hydratingThreadsRef = useRef<Set<string>>(new Set())
 
   /**
    * 只补当前层的「平级」卡片，作为叶子节点（内容可复用、不带子孙）。
@@ -390,7 +385,9 @@ export default function App() {
           profileId: record.profile_id ?? null,
           level: record.level ?? '',
           question: record.question,
-          answer: record.answer,
+          answer: originalAnswer(record.answer),
+          discussion: [],
+          threadLoaded: false,
           streaming: false,
           saved: false,
           promotedSessionId: record.promoted_session_id ?? null,
@@ -470,6 +467,53 @@ export default function App() {
       return changed ? next : prev
     })
   }, [])
+
+  /** 平级卡先只展示原始首答，讨论轮次按需从库里补齐 */
+  const pendingThreadIds = Object.values(cards)
+    .filter(
+      (node) =>
+        node.id && node.threadLoaded === false && !hydratingThreadsRef.current.has(node.id),
+    )
+    .map((node) => node.id as string)
+    .sort()
+  const pendingThreadKey = pendingThreadIds.join('|')
+  useEffect(() => {
+    if (!pendingThreadKey) return
+    for (const cardId of pendingThreadKey.split('|')) {
+      hydratingThreadsRef.current.add(cardId)
+      void fetchCardThread(cardId)
+        .then((thread) => {
+          const state = cardThreadState(thread)
+          const localId = Object.values(cardsRef.current).find(
+            (node) => node.id === thread.card.id,
+          )?.localId
+          if (localId) {
+            updateCard(localId, (current) =>
+              !current.streaming
+                ? {
+                    ...current,
+                    answer: state.answer,
+                    discussion: state.discussion,
+                    question: thread.card.question || current.question,
+                    threadLoaded: true,
+                  }
+                : { ...current, threadLoaded: true },
+            )
+          }
+        })
+        .catch(() => {
+          const localId = Object.values(cardsRef.current).find(
+            (node) => node.id === cardId,
+          )?.localId
+          if (localId) {
+            updateCard(localId, (current) => ({ ...current, threadLoaded: true }))
+          }
+        })
+        .finally(() => {
+          hydratingThreadsRef.current.delete(cardId)
+        })
+    }
+  }, [pendingThreadKey, updateCard])
 
   /** 聚焦某张卡：记住它所在子树的最深处，切回来时回到原位 */
   const focusOn = useCallback(
@@ -1002,7 +1046,8 @@ export default function App() {
     }
   }, [refreshSessions, refreshTopics, topic, beginTool, finishTool, clearTool])
 
-  const runCard = useCallback(
+  /** 生成/重新生成卡片首答：这是卡片原始数据，追问不参与。 */
+  const runCardAnswer = useCallback(
     async (
       targetLocalId: string,
       anchor: Anchor,
@@ -1010,10 +1055,8 @@ export default function App() {
       text: string,
       existingCardId: string | null,
       sourceText: string,
-      append = false,
-      cardHistory?: string,
-      parentCardId?: string | null,
-      parentText?: string | null,
+      parentCardId: string | null = null,
+      parentText: string | null = null,
       kind: CardKind = 'explain',
       /** 这张卡使用的模板；null = 不套模板（ask 卡） */
       profileId: string | null = null,
@@ -1022,17 +1065,16 @@ export default function App() {
       if (!sid) return
       const controller = new AbortController()
       abortersRef.current.add(controller)
+      // 重新生成 = 换一个首答：原来的讨论不再属于新首答，直接清空
       updateCard(targetLocalId, (current) => ({
         ...current,
-        answer:
-          append && current.answer.trim()
-            ? `${current.answer}\n\n---\n\n**追问：** ${text}\n\n`
-            : '',
+        answer: '',
+        discussion: [],
         streaming: true,
+        saved: false,
         kind,
         profileId,
         level,
-        question: text,
         sourceText,
       }))
 
@@ -1048,7 +1090,6 @@ export default function App() {
             level,
             locale: lang,
             card_id: existingCardId ?? undefined,
-            card_history: cardHistory,
             parent_card_id: parentCardId ?? undefined,
             parent_text: parentText ?? undefined,
           },
@@ -1078,36 +1119,133 @@ export default function App() {
         clearTool()
       }
 
-      if (!existingCardId) {
-        try {
-          const view = await fetchSession(sid)
-          sessionCardsRef.current = view.cards
-          // 精确到偏移和父卡，并按时间取最新一条（同一段文字可能出现多次）
-          const matched = view.cards
-            .filter(
-              (item) =>
-                item.session_id === sid && sameAnchorRecord(item, anchor, parentCardId ?? null),
-            )
-            .sort((a, b) => a.created_at.localeCompare(b.created_at))
-            .pop()
-          if (matched) {
-            if (pendingDeleteRef.current.has(targetLocalId)) {
-              pendingDeleteRef.current.delete(targetLocalId)
-              void deleteCard(matched.id).catch(() => undefined)
-              return
-            }
-            relink(targetLocalId, matched.id)
-            updateCard(targetLocalId, (current) => ({
-              ...current,
-              promotedSessionId: matched.promoted_session_id ?? current.promotedSessionId,
-            }))
-          }
-        } catch {
-          // 拿不到 id 也能继续用，只是追问会新开一张卡片
+      if (controller.signal.aborted) return
+      try {
+        const view = await fetchSession(sid)
+        sessionCardsRef.current = view.cards
+        // 精确到偏移和父卡，并按时间取最新一条：重新生成时旧卡还在，新的才是这张的
+        const matched = view.cards
+          .filter(
+            (item) =>
+              item.session_id === sid && sameAnchorRecord(item, anchor, parentCardId ?? null),
+          )
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .pop()
+        if (!matched) return
+        if (pendingDeleteRef.current.has(targetLocalId)) {
+          pendingDeleteRef.current.delete(targetLocalId)
+          void deleteCard(matched.id).catch(() => undefined)
+          return
         }
+        relink(targetLocalId, matched.id)
+        updateCard(targetLocalId, (current) => ({
+          ...current,
+          level: matched.level ?? current.level,
+          profileId: matched.profile_id ?? current.profileId,
+          promotedSessionId: matched.promoted_session_id ?? current.promotedSessionId,
+        }))
+      } catch {
+        // 拿不到 id 也能继续看答案，只是追问要等下次打开卡片
       }
     },
     [beginTool, finishTool, clearTool, lang, updateCard, relink],
+  )
+
+  /** 在已落库的卡片里继续讨论：只追加讨论轮次，不动卡片的首答/问题。 */
+  const runCardFollowUp = useCallback(
+    async (targetLocalId: string, text: string) => {
+      const sid = sessionRef.current
+      const card = cardsRef.current[targetLocalId]
+      if (!sid || !card?.id || card.streaming || !card.answer.trim()) return
+      const cardId = card.id
+      const nextSeq = (card.discussion.at(-1)?.seq ?? 1) + 1
+      const createdAt = new Date().toISOString()
+      const userTurn: CardTurn = {
+        id: `local-user-${createdAt}`,
+        card_id: cardId,
+        seq: nextSeq,
+        role: 'user',
+        text,
+        level: card.level,
+        profile_id: card.profileId,
+        status: 'done',
+        created_at: createdAt,
+      }
+      const assistantTurn: CardTurn = {
+        id: `local-assistant-${createdAt}`,
+        card_id: cardId,
+        seq: nextSeq + 1,
+        role: 'assistant',
+        text: '',
+        level: card.level,
+        profile_id: card.profileId,
+        status: 'streaming',
+        created_at: createdAt,
+      }
+      const patchAssistant = (updater: (turn: CardTurn) => CardTurn) => {
+        updateCard(targetLocalId, (current) => ({
+          ...current,
+          discussion: current.discussion.map((turn) =>
+            turn.id === assistantTurn.id ? updater(turn) : turn,
+          ),
+        }))
+      }
+      const controller = new AbortController()
+      abortersRef.current.add(controller)
+      updateCard(targetLocalId, (current) => ({
+        ...current,
+        streaming: true,
+        discussion: [...current.discussion, userTurn, assistantTurn],
+      }))
+
+      try {
+        await streamChat(
+          {
+            session_id: sid,
+            mode: 'card',
+            text,
+            anchor: card.anchor,
+            kind: card.kind,
+            profile_id: card.profileId ?? undefined,
+            level: card.level,
+            locale: lang,
+            card_id: cardId,
+            card_history: cardHistoryText(card, card.discussion),
+            parent_card_id: card.parentCardId ?? undefined,
+            parent_text: card.parentText ?? undefined,
+          },
+          (frame) => {
+            if (frame.type === 'delta') {
+              patchAssistant((turn) => ({ ...turn, text: turn.text + frame.text }))
+            }
+            if (frame.type === 'tool_call') beginTool(frame.name, frame.args)
+            if (frame.type === 'tool_done') finishTool(frame.name, frame.ok)
+            if (frame.type === 'error') {
+              patchAssistant((turn) => ({
+                ...turn,
+                text: `${turn.text}\n\n**出错**：${frame.message}`,
+                status: 'error',
+              }))
+            }
+          },
+          controller.signal,
+        )
+      } catch (err) {
+        if (!controller.signal.aborted) setError(String(err))
+        patchAssistant((turn) => ({
+          ...turn,
+          status: controller.signal.aborted ? 'aborted' : 'error',
+        }))
+      } finally {
+        abortersRef.current.delete(controller)
+        updateCard(targetLocalId, (current) => ({ ...current, streaming: false }))
+        patchAssistant((turn) =>
+          turn.status === 'streaming' ? { ...turn, status: 'done' } : turn,
+        )
+        clearTool()
+      }
+    },
+    [beginTool, finishTool, clearTool, lang, updateCard],
   )
 
   const submitPromotion = useCallback(
@@ -1210,23 +1348,20 @@ export default function App() {
       const target = profileOf(profileId)
       if (target.id === cardProfile.id) return
       const level = mapLevelAcrossProfiles(cardProfile, card.level, target)
-      updateCard(card.localId, (current) => ({ ...current, saved: false }))
-      void runCard(
+      void runCardAnswer(
         card.localId,
         card.anchor,
         level,
         card.kind === 'ask' ? card.question : t('请解释这段内容。'),
         card.id,
         card.sourceText,
-        false,
-        undefined,
-        undefined,
-        undefined,
+        card.parentCardId,
+        card.parentText,
         'explain',
         target.id,
       )
     },
-    [card, cardProfile, profileOf, runCard, t, updateCard],
+    [card, cardProfile, profileOf, runCardAnswer, t],
   )
 
   const saveCard = useCallback(async () => {
@@ -1267,6 +1402,7 @@ export default function App() {
         profileId: card.kind === 'ask' ? null : owner.id,
         level,
         answer: '',
+        discussion: [],
         streaming: true,
         saved: false,
         promotedSessionId: null,
@@ -1279,22 +1415,20 @@ export default function App() {
       }
       addCard(node)
       focusOn(node.localId)
-      void runCard(
+      void runCardAnswer(
         node.localId,
         node.anchor,
         level,
         text,
         null,
         node.sourceText,
-        false,
-        undefined,
         node.parentCardId,
         node.parentText,
         node.kind,
         node.profileId,
       )
     },
-    [activeIndex, profileOf, addCard, card, chain, focusOn, runCard],
+    [activeIndex, profileOf, addCard, card, chain, focusOn, runCardAnswer],
   )
   /** 删除一张卡及其所有子卡；焦点退回最近的存活祖先 */
   const deleteNode = useCallback(
@@ -1369,6 +1503,7 @@ export default function App() {
       profileId: null,
       level: resolveLevel(sessionProfile),
       answer: '',
+      discussion: [],
       streaming: true,
       saved: false,
       promotedSessionId: null,
@@ -1384,20 +1519,18 @@ export default function App() {
     window.getSelection()?.removeAllRanges()
     addCard(node)
     focusOn(node.localId)
-    void runCard(
+    void runCardAnswer(
       node.localId,
       anchor,
       node.level,
       text,
       null,
       sourceText,
-      false,
-      undefined,
       parentCardId,
       parentText,
       'ask',
     )
-  }, [askDraft, sessionProfile, addCard, card, focusOn, pending, runCard])
+  }, [askDraft, sessionProfile, addCard, card, focusOn, pending, runCardAnswer])
 
   const openCard = useCallback(async () => {
     if (!pending || openingRef.current) return
@@ -1428,51 +1561,37 @@ export default function App() {
       return true
     }
 
-    // 1) 内存里已有同一处划词（同父卡、且是未追问过的解释卡）：直接跳
+    // 1) 内存里已有同一处划词（同父卡、且是没讨论过的解释卡）：直接跳
     const memoryHit = Object.values(cards).find(
-      (item) => item.parentLocalId === parentLocalId && sameAnchor(item) && isPureExplanation(item),
+      (item) => item.parentLocalId === parentLocalId && sameAnchor(item) && isReusableCard(item),
     )
     if (memoryHit && land((item) => item.localId === memoryHit.localId)) return
 
     // 2) 数据库里已有同一处划词（父卡已经有真实 id 才能可靠比对）
     if (!nestingFrom || parentCardId) {
-      // 同一处文字可能在不同模板下生成过多张（切模板会新建一张）：取最新的一张
-      const existing = sessionCardsRef.current
+      // 同一处文字可能在不同模板下生成过多张（切模板会新建一张）：从新到旧找第一张没讨论的
+      const candidates = sessionCardsRef.current
         .filter(
           (item) =>
             item.session_id === sessionRef.current &&
             sameAnchorRecord(item, anchor, parentCardId) &&
-            isPureExplanation(item),
+            (item.kind ?? 'explain') === 'explain',
         )
-        .sort((a, b) => a.created_at.localeCompare(b.created_at))
-        .pop()
-      if (existing) {
-        if (land((item) => item.id === existing.id && isPureExplanation(item))) return
-        // 不在内存树里：确认线程里没有追问，才复用首答；有追问就当作一张新卡
-        let reusable = isPureExplanation(existing)
-        let reusedAnswer = existing.answer
-        if (reusable) {
-          try {
-            const thread = await fetchCardThread(existing.id)
-            reusable = !thread.turns.some((turn) => turn.role === 'user')
-            reusedAnswer = reusable
-              ? threadToAnswer(thread.card.answer, thread.turns)
-              : existing.answer
-          } catch {
-            reusable = false
-          }
-        }
-        if (reusable) {
+        .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      for (const existing of candidates) {
+        if (land((item) => item.id === existing.id && isReusableCard(item))) return
+        try {
+          const state = cardThreadState(await fetchCardThread(existing.id))
+          if (state.discussion.length > 0) continue
           const reused: OpenCardState = {
             localId: newLocalId(),
             id: existing.id,
             anchor,
             kind: existing.kind ?? 'explain',
             profileId: existing.profile_id ?? null,
-            level:
-              existing.level ??
-              resolveLevel(profileOf(existing.profile_id)),
-            answer: reusedAnswer,
+            level: existing.level ?? resolveLevel(profileOf(existing.profile_id)),
+            answer: state.answer,
+            discussion: [],
             streaming: false,
             // 有卡片不代表已记账：账本条目只由用户点「保存到账本」产生
             saved: false,
@@ -1487,6 +1606,8 @@ export default function App() {
           addCard(reused)
           focusOn(reused.localId)
           return
+        } catch {
+          // 读不到线程：当作不可复用，最多多生成一张
         }
       }
     }
@@ -1504,6 +1625,7 @@ export default function App() {
           profileId: sessionProfile.id,
           level,
           answer: `**已有记录**（${sessionProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是账本里的旧结论。要重新讲一遍点「重新生成」。`,
+          discussion: [],
           streaming: false,
           saved: true,
           promotedSessionId: null,
@@ -1537,6 +1659,7 @@ export default function App() {
       profileId: inheritedProfile.id,
       level,
       answer: '',
+      discussion: [],
       streaming: true,
       saved: false,
       promotedSessionId: null,
@@ -1549,15 +1672,13 @@ export default function App() {
     }
     addCard(node)
     focusOn(node.localId)
-    void runCard(
+    void runCardAnswer(
       node.localId,
       anchor,
       level,
       t('请解释这段内容。'),
       null,
       sourceText,
-      false,
-      undefined,
       parentCardId,
       nestingFrom?.answer ?? null,
       'explain',
@@ -1566,13 +1687,14 @@ export default function App() {
     } finally {
       openingRef.current = false
     }
-  }, [sessionProfile, profiles, profileOf, addCard, card, cards, focusOn, pending, runCard, t])
+  }, [sessionProfile, profiles, profileOf, addCard, card, cards, focusOn, pending, runCardAnswer, t])
 
   /** 从账本恢复：切到卡片所属会话，把整条线程按原样重新挂出来 */
   const resumeCard = useCallback(
     async (cardId: string) => {
       try {
         const thread = await fetchCardThread(cardId)
+        const state = cardThreadState(thread)
         const node: OpenCardState = {
           localId: newLocalId(),
           id: thread.card.id,
@@ -1580,7 +1702,8 @@ export default function App() {
           kind: thread.card.kind ?? 'explain',
           profileId: thread.card.profile_id ?? null,
           level: thread.card.level ?? resolveLevel(sessionProfile, thread.card.depth),
-          answer: threadToAnswer(thread.card.answer, thread.turns),
+          answer: state.answer,
+          discussion: state.discussion,
           streaming: false,
           saved: true,
           promotedSessionId: thread.card.promoted_session_id ?? null,
@@ -1963,53 +2086,35 @@ export default function App() {
         onSelectInCard={handleMouseUp}
         onDepthChange={(level) => {
           if (!card) return
-          void runCard(
+          void runCardAnswer(
             card.localId,
             card.anchor,
             level,
             card.question,
             card.id,
             card.sourceText,
-            false,
-            undefined,
-            undefined,
-            undefined,
+            card.parentCardId,
+            card.parentText,
             card.kind,
             card.profileId,
           )
         }}
         onFollowUp={(text) => {
           if (!card) return
-          void runCard(
-            card.localId,
-            card.anchor,
-            resolveLevel(cardProfile, card.level),
-            text,
-            card.id,
-            card.sourceText,
-            true,
-            card.answer,
-            undefined,
-            undefined,
-            card.kind,
-            card.profileId,
-          )
+          void runCardFollowUp(card.localId, text)
         }}
         onSave={() => void saveCard()}
         onRegenerate={() => {
           if (!card) return
-          updateCard(card.localId, (current) => ({ ...current, saved: false }))
-          void runCard(
+          void runCardAnswer(
             card.localId,
             card.anchor,
             resolveLevel(cardProfile, card.level),
             card.kind === 'ask' ? card.question : t('请重新解释这段内容。'),
             card.id,
             card.sourceText,
-            false,
-            undefined,
-            undefined,
-            undefined,
+            card.parentCardId,
+            card.parentText,
             card.kind,
             card.profileId,
           )
