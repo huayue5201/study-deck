@@ -584,6 +584,10 @@ export function Card({
         }
         onMouseUp={(event) => {
           event.stopPropagation()
+          // 鼠标必须在正文里松开才算划词；点追问/档位/底部按钮时
+          // 正文里残留的旧选区不能再弹出划词浮层
+          const target = event.target as Node | null
+          if (!target || !bodyRef.current?.contains(target)) return
           const selection = window.getSelection()
           if (!selection || selection.isCollapsed || !selection.toString().trim()) return
           // 只认卡片正文里的选区：避免点卡片时误用聊天区残留的选区
