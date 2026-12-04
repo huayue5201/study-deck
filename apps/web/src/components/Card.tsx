@@ -142,8 +142,9 @@ export function Card({
   const ghostTimer = useRef<number | null>(null)
   const prevCard = useRef<OpenCardState | null>(null)
 
-  // 切层：旧卡做一层「影子」淡出，新卡淡入；正文回到顶部
-  useEffect(() => {
+  // 切层：旧卡正文做一层「影子」淡出，新卡淡入；正文回到顶部
+  // 必须在绘制前挂上影子，否则会先闪一帧新内容、再被旧内容盖住
+  useLayoutEffect(() => {
     if (prevKey.current === cardKey) {
       prevCard.current = card
       return
@@ -590,16 +591,6 @@ export function Card({
           onSelectInCard()
         }}
       >
-      {ghost && (
-        <div className="card-ghost" aria-hidden="true">
-          <div className="card-ghost-head">{ghost.anchor.quote.slice(0, 60)}</div>
-          <div
-            className="card-ghost-body"
-            dangerouslySetInnerHTML={{ __html: renderMarkdown(ghost.answer) }}
-          />
-        </div>
-      )}
-
       {menuOpen && (
         <div className="card-menu">
           <button
@@ -815,6 +806,15 @@ export function Card({
           />
           <CardDiscussion turns={card.discussion} />
         </div>
+        {/* 影子只覆盖正文，不盖住头部/面包屑/底栏，避免整卡闪一下 */}
+        {ghost && (
+          <div className="card-ghost" aria-hidden="true">
+            <div
+              className="card-ghost-body"
+              dangerouslySetInnerHTML={{ __html: renderMarkdown(ghost.answer) }}
+            />
+          </div>
+        )}
       </div>
 
       <div className="card-followup">

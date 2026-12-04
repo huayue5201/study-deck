@@ -464,6 +464,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 .card-body {
   flex: 1 1 auto; min-height: 0;
   padding: 10px 17px 14px;
+  position: relative;
   overflow-y: auto; overscroll-behavior: contain;
   font-family: var(--font-reading); font-size: 14.5px; line-height: 1.85;
   color: var(--text-soft);
@@ -487,22 +488,16 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 .card-chat .msg-body :is(p, ul, ol):last-child { margin-bottom: 0; }
 .card-chat .msg-status { margin-top: 4px; font-size: 11px; }
 
-/* 切层：旧内容作为覆盖层淡出，卡片本体不重挂载（避免 card-in 重播） */
+/* 切层：旧正文作为覆盖层淡出，卡片本体不重挂载；只盖正文，头部/面包屑/底栏保持可见 */
 .card-ghost {
   position: absolute; inset: 0; z-index: 6; pointer-events: none;
-  display: flex; flex-direction: column; overflow: hidden;
+  overflow: hidden;
+  padding: 10px 17px 14px;
   background: linear-gradient(180deg, #221e18, #1a1713);
-  border-radius: 16px;
   animation: ghost-out 0.24s ease forwards;
 }
-.card-ghost-head {
-  padding: 16px 16px 6px; font-size: 15px; font-weight: 600;
-  color: var(--accent); letter-spacing: 0.1px;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
 .card-ghost-body {
-  flex: 1 1 auto; min-height: 0; overflow: hidden;
-  padding: 10px 17px 14px;
+  overflow: hidden;
   font-family: var(--font-reading); font-size: 14.5px; line-height: 1.85;
   color: var(--text-soft);
 }
