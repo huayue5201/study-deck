@@ -12,12 +12,15 @@ interface Props {
   prefill?: { id: number; text: string } | null
   /** 会话切换时清空本地的文件引用 */
   sessionKey?: string
+  /** 状态行右侧的会话级信息，例如可读路径 */
+  accessory?: ReactNode
 }
 
 export function Composer({
   disabled,
   onSend,
   status,
+  accessory,
   prefill,
   sessionKey,
 }: Props) {
@@ -117,7 +120,12 @@ export function Composer({
           {t('发送')}
         </button>
       </div>
-      {status && <div className="composer-status">{status}</div>}
+      {(status || accessory) && (
+        <div className="composer-status">
+          {status}
+          {accessory}
+        </div>
+      )}
     </div>
   )
 }

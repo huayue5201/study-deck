@@ -16,6 +16,17 @@ interface Props {
   onClose: () => void
 }
 
+function TrashIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M3 4.5h10" />
+      <path d="M6.2 4.5V3.2h3.6v1.3" />
+      <path d="M4.3 4.5l.6 8h6.2l.6-8" />
+      <path d="M6.7 7v3.2M9.3 7v3.2" />
+    </svg>
+  )
+}
+
 function relative(
   iso: string,
   t: (zh: string, vars?: Record<string, string | number>) => string,
@@ -132,7 +143,7 @@ export function Sidebar({
               onDelete(session.id)
             }}
           >
-            {confirmId === session.id ? t('确认') : '🗑'}
+            {confirmId === session.id ? t('确认') : <TrashIcon />}
           </button>
         </div>
       </div>

@@ -5,6 +5,7 @@ import { OriginBanner } from './components/OriginBanner'
 import { PromoteDialog } from './components/PromoteDialog'
 import { TopicPage } from './components/TopicPage'
 import { MessageList } from './components/MessageList'
+import { SessionPaths } from './components/SessionPaths'
 import { SuspendedRail, type SuspendedCard } from './components/SuspendedRail'
 import { CardLayer } from './components/CardLayer'
 import { GlossaryPanel } from './components/GlossaryPanel'
@@ -2063,33 +2064,12 @@ export default function App() {
             actionLabel={selectionOf(sessionProfile, t).action_label}
             onMouseUp={handleMouseUp}
           />
-          {authorizedPaths.length > 0 && (
-            <div className="session-paths">
-              <span className="session-paths-label">{t('本会话可访问')}</span>
-              {authorizedPaths.map((item) => (
-                <span className="session-path" key={`${item.kind}:${item.path}`} title={item.path}>
-                  <span className="session-path-name">
-                    {item.path.split('/').filter(Boolean).slice(-2).join('/')}
-                    {item.kind === 'dir' ? '/' : ''}
-                  </span>
-                  <button
-                    type="button"
-                    className="session-path-remove"
-                    aria-label={t('移除访问权限')}
-                    onClick={() => void forgetPath(item.path)}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
           <Composer
             disabled={!sessionId || streamingId !== null}
             onSend={(text, files) => void sendMain(text, { files })}
             sessionKey={sessionId ?? ''}
             status={
-              <>
+              <span className="status-group">
                 <span className="status-model" title={t('当前对话模型')}>
                   <span className="status-dot" />
                   {settings?.model || t('未配置模型')}
@@ -2099,7 +2079,12 @@ export default function App() {
                     {formatTokens(usage.total_tokens)} tokens
                   </span>
                 )}
-              </>
+              </span>
+            }
+            accessory={
+              authorizedPaths.length > 0 ? (
+                <SessionPaths paths={authorizedPaths} onRemove={(path) => void forgetPath(path)} />
+              ) : undefined
             }
           />
         </section>
