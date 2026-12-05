@@ -122,7 +122,7 @@ box-shadow: ... inset 0 1px 0 rgba(255,243,220, calc(.09 + var(--d)*.05)),   /* 
 | 模板切换 | 档位栏左侧 `<select>` | 只对 explain 卡显示（`profiles.length > 1`）；换模板 = 按新模板重新生成这张卡（同 anchor/同父卡新建一张，relink 回当前节点），档位按相对位置映射；档位栏的模板色 + 面包屑序号色 + 卡片顶边渐变都取自 `profileColor(id)`，嵌套时面包屑能看出每层用的哪套模板 |
 | 关闭 | 卡头 × | `requestClose()` → 160ms 退场 → `onClose` |
 
-颜色：`apps/web/src/lib/profileColor.ts`。内置 `tech`/`language-en` 用固定色，自定义模板按 id 哈希进 8 色调色板（不依赖 profiles 列表加载顺序）；`profileTint(id, a)` 给背景/边框，不用 `color-mix`（旧 WKWebView）。
+颜色：`apps/web/src/lib/profileColor.ts`。内置 `tech` 用固定色，自定义模板按 id 哈希进 8 色调色板（不依赖 profiles 列表加载顺序）；`profileTint(id, a)` 给背景/边框，不用 `color-mix`（旧 WKWebView）。
 
 ## 7. 已知限制（按优先级）
 

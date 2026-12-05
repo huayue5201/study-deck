@@ -4,7 +4,9 @@ import { useI18n } from '../lib/i18n'
 import { isImeComposing } from '../lib/ime'
 import type { Anchor, CardKind, CardProfile, CardTurn } from '../lib/types'
 import { profileColor, profileTint } from '../lib/profileColor'
+import { selectionOf } from '../lib/cardSelection'
 import { CardDiscussion } from './CardDiscussion'
+import { CardCapabilities } from './CardCapabilities'
 
 export interface OpenCardState {
   /** 稳定的客户端身份：id 还没回来时也能区分卡片 */
@@ -29,7 +31,7 @@ export interface OpenCardState {
   parentCardId: string | null
   /** 嵌套展开时的父卡本地 id（父卡还没落库时用它连树） */
   parentLocalId: string | null
-  /** 父卡的回答（账本命中卡没有 id，用它给上下文） */
+  /** 父卡的回答（知识库命中卡没有 id，用它给上下文） */
   parentText: string | null
   rect: { left: number; top: number; width: number; height: number }
   sourceText: string
@@ -53,6 +55,8 @@ export interface CardProps {
   /** 卡内切换模板：重新按新模板生成当前这段 */
   onProfileChange: (profileId: string) => void
   onClose: () => void
+  /** 挂起：收起卡片层，保留树和当前层，之后可恢复 */
+  onMinimize: () => void
   /** 跳到链上第 index 层 */
   onJump: (index: number) => void
   /** 切到某个祖先下的另一条分支（直接给目标节点的 localId） */
@@ -103,6 +107,7 @@ export function Card({
   profiles,
   onProfileChange,
   onClose,
+  onMinimize,
   onJump,
   onFocusNode,
   onBranch,
@@ -178,13 +183,18 @@ export function Card({
     [],
   )
 
-  // 关卡片：先播退场，再交给上层卸载
+  // 退场：先播退场动画，再交给上层
   const closeTimer = useRef<number | null>(null)
-  const requestClose = useCallback(() => {
+  const requestExit = useCallback((action: () => void) => {
     if (closeTimer.current !== null) return
     setClosing(true)
-    closeTimer.current = window.setTimeout(onClose, 160)
-  }, [onClose])
+    closeTimer.current = window.setTimeout(action, 160)
+  }, [])
+  const requestClose = useCallback(() => requestExit(onClose), [requestExit, onClose])
+  const requestMinimize = useCallback(
+    () => requestExit(onMinimize),
+    [requestExit, onMinimize],
+  )
   useEffect(
     () => () => {
       if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
@@ -335,7 +345,7 @@ export function Card({
     return () => window.cancelAnimationFrame(frame)
   }, [card.streaming])
 
-  // 卡片打开时的键盘：Esc 关、←/→ 在链上翻层、1–9 切档；输入框里全部让路
+  // 卡片打开时的键盘：Esc 挂起、←/→ 在链上翻层、1–9 切档；输入框里全部让路
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return
@@ -349,7 +359,7 @@ export function Card({
       if (typing) return
       if (event.key === 'Escape') {
         event.preventDefault()
-        requestClose()
+        requestMinimize()
         return
       }
 
@@ -372,7 +382,7 @@ export function Card({
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [activeIndex, card.streaming, chain.length, levels, onDepthChange, onJump, requestClose])
+  }, [activeIndex, card.streaming, chain.length, levels, onDepthChange, onJump, requestMinimize])
 
   const startDrag = (event: React.PointerEvent<HTMLElement>) => {
     if ((event.target as HTMLElement).closest('button')) return
@@ -401,7 +411,8 @@ export function Card({
   const cardWidth = Math.min(510, viewport.w - 16)
 
   // 入场动画从「被划的那段文字」位置长出来
-  const defaultQuestion = t('请解释这段内容。')
+  const selection = selectionOf(profile, t)
+  const defaultQuestion = selection.default_prompt
   /** 分支标签：优先用「这一支在问什么」，默认问题或空则退回引文 */
   const labelBase = (node: OpenCardState, limit = 20) => {
     const question = (node.question ?? '').trim()
@@ -583,6 +594,10 @@ export function Card({
           // 正文里残留的旧选区不能再弹出划词浮层
           const target = event.target as Node | null
           if (!target || !answerRef.current?.contains(target)) return
+          // 点代码复制、链接等交互元素时，不把残留选区当成新划词
+          if (target instanceof Element && target.closest('button, a, input, textarea, select')) {
+            return
+          }
           const selection = window.getSelection()
           if (!selection || selection.isCollapsed || !selection.toString().trim()) return
           // 只认卡片原始正文里的选区：讨论区/输入框里的残留选区不能弹浮层
@@ -646,7 +661,10 @@ export function Card({
         >
           ⋯
         </button>
-        <button className="icon" onClick={requestClose} title={t('关闭整叠（Esc）')}>
+        <button className="icon" onClick={requestMinimize} title={t('挂起卡片（Esc）')}>
+          −
+        </button>
+        <button className="icon" onClick={requestClose} title={t('关闭卡片')}>
           ×
         </button>
       </header>
@@ -724,7 +742,7 @@ export function Card({
 
       {depth >= 5 && (
         <div className="card-warning">
-          {t('已深入 {n} 层，注意上下文与成本', { n: depth })}
+          {t('当前深度 {n} 层，注意上下文与成本', { n: depth })}
         </div>
       )}
 
@@ -825,7 +843,7 @@ export function Card({
               ? t('等这张卡生成完成后可以继续追问')
               : card.threadLoaded === false
                 ? t('正在加载卡片讨论…')
-                : t('继续追问（仅限当前卡片上下文）')
+                : selection.followup_placeholder
           }
           disabled={!card.id || card.threadLoaded === false}
           onChange={(event) => setDraft(event.target.value)}
@@ -849,13 +867,14 @@ export function Card({
           {card.id ? t('想深入就跟这张卡继续，或展开成新会话') : t('生成完成后可展开学习')}
         </span>
         <div className="actions">
+          <CardCapabilities card={card} profile={profile} />
           {card.saved && (
             <button onClick={onRegenerate} disabled={card.streaming}>
               {t('重新生成')}
             </button>
           )}
           <button onClick={onSave} disabled={card.saved || card.streaming || !card.answer}>
-            {card.saved ? t('已保存') : t('保存到账本')}
+            {card.saved ? t('已保存') : t('保存到知识库')}
           </button>
           {card.promotedSessionId ? (
             <button className="primary" onClick={onOpenPromoted}>

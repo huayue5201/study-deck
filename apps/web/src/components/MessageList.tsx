@@ -1,15 +1,24 @@
 import { useEffect, useRef } from 'react'
 import type { Message } from '../lib/types'
 import { renderMarkdown } from '../lib/markdown'
+import { useI18n } from '../lib/i18n'
 
 interface Props {
   messages: Message[]
   streamingId: string | null
   flashId: string | null
+  actionLabel?: string
   onMouseUp: () => void
 }
 
-export function MessageList({ messages, streamingId, flashId, onMouseUp }: Props) {
+export function MessageList({
+  messages,
+  streamingId,
+  flashId,
+  actionLabel,
+  onMouseUp,
+}: Props) {
+  const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -24,12 +33,22 @@ export function MessageList({ messages, streamingId, flashId, onMouseUp }: Props
   }, [messages])
 
   return (
-    <div className="messages" ref={containerRef} onMouseUp={onMouseUp}>
+    <div
+      className="messages"
+      ref={containerRef}
+      onMouseUp={(event) => {
+        const target = event.target as HTMLElement
+        if (target.closest('button, a, input, textarea, select')) return
+        onMouseUp()
+      }}
+    >
       {messages.length === 0 && (
         <div className="empty">
           <h2>从一个具体问题开始</h2>
           <p>
-            选中回答中的任意内容，可打开卡片就地解释；主线对话不会被打断。
+            {t('选中回答中的任意内容，可打开卡片就地{action}；主线对话不会被打断。', {
+              action: actionLabel || t('解释'),
+            })}
           </p>
         </div>
       )}

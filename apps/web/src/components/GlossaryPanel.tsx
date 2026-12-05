@@ -23,7 +23,7 @@ interface Props {
   onQuery: (value: string) => void
   onClose: () => void
   onJump: (sessionId: string | null, messageId: string | null) => void
-  /** 账本恢复：打开这张卡所属的完整线程并继续追问 */
+  /** 知识库恢复：打开这张卡所属的完整线程并继续追问 */
   onResumeCard: (cardId: string) => void
   onChanged: () => void
   hits: MessageHit[]
@@ -122,7 +122,7 @@ export function GlossaryPanel(props: Props) {
       <header>
         <div className="tabs">
           <button className={tab === 'ledger' ? 'active' : ''} onClick={() => setTab('ledger')}>
-            {t('账本')} {props.entries.length > 0 ? props.entries.length : ''}
+            {t('知识库')} {props.entries.length > 0 ? props.entries.length : ''}
           </button>
           <button
             className={tab === 'review' ? 'active' : ''}
@@ -180,7 +180,7 @@ export function GlossaryPanel(props: Props) {
           />
           <div className="entries">
             {props.entries.length === 0 && (
-              <p className="muted">{t('还没有条目。在卡片底部点「保存到账本」才会记账。')}</p>
+              <p className="muted">{t('还没有条目。在卡片底部点「保存到知识库」才会收录。')}</p>
             )}
             {props.entries.map((entry) => {
               const group = duplicates.get(norm(entry.term)) ?? []

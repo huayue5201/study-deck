@@ -1,5 +1,7 @@
 import type {
   AgentFrame,
+  AnkiPreview,
+  AuthorizedPath,
   ProviderPreset,
   MessageHit,
   SessionSummary,
@@ -102,6 +104,28 @@ export async function createSession(): Promise<string> {
 
 export async function fetchSession(id: string): Promise<SessionView> {
   return readJson<SessionView>(await api(`/api/sessions/${id}`))
+}
+
+export async function pickFiles(): Promise<string[]> {
+  const data = await readJson<{ paths: string[] }>(
+    await api('/api/pick-files', { method: 'POST' }),
+  )
+  return data.paths
+}
+
+export async function fetchSessionPaths(id: string): Promise<AuthorizedPath[]> {
+  const data = await readJson<{ paths: AuthorizedPath[] }>(
+    await api(`/api/sessions/${id}/paths`),
+  )
+  return data.paths
+}
+
+export async function removeSessionPath(id: string, path: string): Promise<void> {
+  await readJson<{ ok: boolean }>(
+    await api(`/api/sessions/${id}/paths?path=${encodeURIComponent(path)}`, {
+      method: 'DELETE',
+    }),
+  )
 }
 
 export async function setSessionProfile(id: string, profileId: string): Promise<void> {
@@ -533,4 +557,27 @@ export async function submitReview(id: string, remembered: boolean): Promise<Glo
       body: JSON.stringify({ remembered }),
     }),
   )
+}
+
+export async function fetchAnkiPreview(cardId: string): Promise<AnkiPreview> {
+  return readJson<AnkiPreview>(await api(`/api/cards/${encodeURIComponent(cardId)}/anki`))
+}
+
+export async function addAnkiNote(
+  cardId: string,
+  body: {
+    deck: string
+    note_type: string
+    fields: Record<string, string>
+    tags: string[]
+  },
+): Promise<string> {
+  const data = await readJson<{ note_id: string }>(
+    await api(`/api/cards/${encodeURIComponent(cardId)}/anki`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  )
+  return data.note_id
 }

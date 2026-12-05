@@ -1,14 +1,17 @@
 //! SQLite 仓储：会话 / 消息 / 卡片 / 账本。
 //! 结构变更走 schema_migrations，增量式、可重放。
 
-use std::sync::Mutex;
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use studydeck_core::{
     Anchor, Card, CardId, CardKind, CardTurn, Depth, Encounter, GlossaryEntry, Mastery, Message,
-    MessageStatus, Role, Session, SessionId, SessionSeed, Topic, TopicEdge, TopicEdgeId,
+    MessageStatus, Role, ScopeKind, Session, SessionId, SessionSeed, Topic, TopicEdge, TopicEdgeId,
     TopicEdgeKind, TopicId, TopicNode, TopicNodeId, TopicNodeStatus, TurnRole, TurnStatus,
 };
 
@@ -436,6 +439,34 @@ fn migrate(conn: &Connection) -> Result<()> {
             )?;
             Ok(())
         }),
+        (20, |c| {
+            // 会话级只读路径授权：用户在聊天里给出的文件/目录，后续轮次继续有效
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS session_paths (
+                    session_id TEXT NOT NULL,
+                    path       TEXT NOT NULL,
+                    kind       TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (session_id, path)
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_paths_session
+                    ON session_paths(session_id);",
+            )?;
+            Ok(())
+        }),
+        (21, |c| {
+            // 卡片扩展能力的产物：目前存 Anki note id，后续可复用给其它能力
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS card_artifacts (
+                    card_id     TEXT NOT NULL,
+                    capability  TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    created_at  TEXT NOT NULL,
+                    PRIMARY KEY (card_id, capability)
+                );",
+            )?;
+            Ok(())
+        }),
     ];
 
     // 逐条判断「这条有没有跑过」，而不是只比 MAX(version)：
@@ -470,6 +501,13 @@ fn migrate(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// 会话级只读授权路径。
+#[derive(Debug, Clone)]
+pub struct SessionPath {
+    pub path: PathBuf,
+    pub kind: ScopeKind,
 }
 
 impl Store {
@@ -573,6 +611,10 @@ impl Store {
             .optional()?
             .flatten();
         tx.execute("DELETE FROM messages WHERE session_id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM card_artifacts WHERE card_id IN (SELECT id FROM cards WHERE session_id = ?1)",
+            params![id],
+        )?;
         tx.execute("DELETE FROM cards WHERE session_id = ?1", params![id])?;
         tx.execute(
             "UPDATE cards SET promoted_session_id = NULL WHERE promoted_session_id = ?1",
@@ -593,8 +635,64 @@ impl Store {
             "DELETE FROM session_links WHERE parent_session_id = ?1 OR child_session_id = ?1",
             params![id],
         )?;
+        tx.execute(
+            "DELETE FROM session_paths WHERE session_id = ?1",
+            params![id],
+        )?;
         tx.execute("DELETE FROM sessions WHERE id = ?1", params![id])?;
         Ok(topic_id)
+    }
+
+    pub fn add_session_path(&self, session_id: &str, path: &Path, kind: ScopeKind) -> Result<()> {
+        let kind = match kind {
+            ScopeKind::File => "file",
+            ScopeKind::Dir => "dir",
+        };
+        self.conn().execute(
+            "INSERT OR IGNORE INTO session_paths (session_id, path, kind, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                session_id,
+                path.to_string_lossy(),
+                kind,
+                Utc::now().to_rfc3339()
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_paths(&self, session_id: &str) -> Result<Vec<SessionPath>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT path, kind FROM session_paths WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map(params![session_id], |row| {
+            let path: String = row.get(0)?;
+            let kind: String = row.get(1)?;
+            Ok((path, kind))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (path, kind) = row?;
+            let kind = match kind.as_str() {
+                "dir" => ScopeKind::Dir,
+                "file" => ScopeKind::File,
+                _ => continue,
+            };
+            out.push(SessionPath {
+                path: PathBuf::from(path),
+                kind,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn remove_session_path(&self, session_id: &str, path: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM session_paths WHERE session_id = ?1 AND path = ?2",
+            params![session_id, path],
+        )?;
+        Ok(())
     }
 
     pub fn delete_session(&self, id: &str) -> Result<()> {
@@ -956,6 +1054,31 @@ impl Store {
         Ok(next.max(0) as u32)
     }
 
+    pub fn card_artifact(&self, card_id: &str, capability: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT external_id FROM card_artifacts WHERE card_id = ?1 AND capability = ?2",
+                params![card_id, capability],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_card_artifact(
+        &self,
+        card_id: &str,
+        capability: &str,
+        external_id: &str,
+    ) -> Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO card_artifacts (card_id, capability, external_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![card_id, capability, external_id, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
     pub fn update_card_turn(&self, id: &str, text: &str, status: &str) -> Result<()> {
         self.conn().execute(
             "UPDATE card_turns SET text = ?2, status = ?3 WHERE id = ?1",
@@ -1013,6 +1136,10 @@ impl Store {
             )?;
             tx.execute(
                 "DELETE FROM card_turns WHERE card_id = ?1",
+                params![card_id],
+            )?;
+            tx.execute(
+                "DELETE FROM card_artifacts WHERE card_id = ?1",
                 params![card_id],
             )?;
             tx.execute("DELETE FROM cards WHERE id = ?1", params![card_id])?;
@@ -2919,14 +3046,14 @@ mod tests {
         let session = store.create_session().expect("session");
         assert_eq!(store.session_profile(session.id.as_str()).unwrap(), None);
         store
-            .set_session_profile(session.id.as_str(), Some("language-en"))
+            .set_session_profile(session.id.as_str(), Some("translation"))
             .expect("set profile");
         assert_eq!(
             store
                 .session_profile(session.id.as_str())
                 .unwrap()
                 .as_deref(),
-            Some("language-en")
+            Some("translation")
         );
         assert_eq!(
             store
@@ -2935,7 +3062,7 @@ mod tests {
                 .unwrap()
                 .profile_id
                 .as_deref(),
-            Some("language-en")
+            Some("translation")
         );
         store
             .set_session_profile(session.id.as_str(), None)

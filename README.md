@@ -110,15 +110,27 @@ cargo run -p server                  # 打开 http://127.0.0.1:8787
 - `list_dir(path?)`
 - `search_text(query, glob?, max_results?)`
 
+普通 App 会话没有 cwd 时，可以直接在聊天里说路径，例如：
+
+- `看看 ~/code/foo/src/main.rs`
+- `读一下 /Users/me/notes/plan.md，帮我理一下`
+- `这个目录 /Users/me/proj 里搜索一下 encode`
+
+服务端会从消息里识别路径，规范化后记成**本会话的只读授权**：
+
+- 给文件时同时授权它的父目录；给目录时授权该目录
+- 后续追问不用重复路径；卡片追问共用同一份授权
+- 有目录授权时开放 `read_file` / `list_dir` / `search_text`，Agent 可以自己翻相关文件
+- 输入框上方显示「本会话可访问」，点 × 可随时收回
+- 仍可点「引用文件」打开系统文件选择器，作为快捷方式；最多一次 8 个
+
 安全边界：
 
-- 路径必须先 canonicalize，且仍在项目根内
+- 路径必须先 canonicalize，拒绝 `/` 和用户 home 根目录
 - 拒绝 `..` 和 symlink 逃逸
 - 拒绝 `.env`、`.ssh`、`.git`、密钥等敏感文件
 - 只读，不提供写入/执行/删除
 - 单文件、命中数、遍历文件数都有上限
-
-普通 App 会话没有 cwd 时不会开放这些工具。
 
 ## 结构
 

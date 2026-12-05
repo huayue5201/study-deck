@@ -50,7 +50,7 @@ export function PromoteDialog({
               autoFocus
               value={title}
               maxLength={80}
-              placeholder={t('比如：采样定理')}
+              placeholder={t('比如：一个想深入的主题')}
               onChange={(event) => setTitle(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter' && !isImeComposing(event) && title.trim() && !busy) {

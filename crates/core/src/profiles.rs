@@ -3,7 +3,11 @@
 //! 核心机制（锚定 / 叠加 / 单层 / 回流）不在这里——这里只描述可替换的**范式**：
 //! 轴叫什么、分几档、每档讲到哪停、卡片按哪些小节输出、用哪段系统提示词。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+use crate::Card;
 
 /// 一个档位。`stop` 是这一档的**停止条件**：讲到满足它为止，多讲就是噪音。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +38,95 @@ pub struct CardProfile {
     pub levels: Vec<CardLevel>,
     #[serde(default)]
     pub system: String,
+    /// 选中一段内容后，这张卡怎么称呼和执行「主动作」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionAction>,
+    /// 卡片增强能力：只声明「要什么」，具体实现由 App 提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<CardCapabilities>,
+}
+
+/// 选中浮窗的语义。空字段由前端回退到「解释」。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectionAction {
+    #[serde(default)]
+    pub action_label: String,
+    #[serde(default)]
+    pub default_prompt: String,
+    #[serde(default)]
+    pub ask_placeholder: String,
+    #[serde(default)]
+    pub followup_placeholder: String,
+}
+
+/// 一张卡可以挂载的能力。字段按能力 id 命名，模板只引用宿主已注册的实现。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reader: Option<ReaderCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anki: Option<AnkiCapability>,
+}
+
+/// 双语阅读器。原文取卡片引文，译文/讲解取卡片首答。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReaderCapability {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lang: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_lang: Option<String>,
+}
+
+/// AnkiConnect 制卡：模板只声明 deck / note type / 字段来源 / 标签。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnkiCapability {
+    #[serde(default = "default_anki_deck")]
+    pub deck: String,
+    #[serde(default = "default_anki_note_type")]
+    pub note_type: String,
+    /// Anki 字段名 -> 卡片内容来源；留空时用 Front=quote、Back=answer。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, AnkiFieldSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnkiFieldSource {
+    Quote,
+    Question,
+    Answer,
+}
+
+impl AnkiCapability {
+    pub fn resolved_fields(&self) -> BTreeMap<String, AnkiFieldSource> {
+        if self.fields.is_empty() {
+            return BTreeMap::from([
+                ("Front".to_string(), AnkiFieldSource::Quote),
+                ("Back".to_string(), AnkiFieldSource::Answer),
+            ]);
+        }
+        self.fields.clone()
+    }
+}
+
+impl AnkiFieldSource {
+    pub fn text<'a>(&self, card: &'a Card) -> &'a str {
+        match self {
+            AnkiFieldSource::Quote => &card.anchor.quote,
+            AnkiFieldSource::Question => &card.question,
+            AnkiFieldSource::Answer => &card.answer,
+        }
+    }
+}
+
+fn default_anki_deck() -> String {
+    "StudyDeck".into()
+}
+
+fn default_anki_note_type() -> String {
+    "Basic".into()
 }
 
 fn default_max_chars() -> usize {
@@ -129,46 +222,65 @@ impl CardProfile {
                 },
             ],
             system: "你是「卡片」：用户在主线对话里选中了一段文字，要就地展开解释。回答显示在一张浮层卡片里，不替换主线对话。".into(),
+            selection: None,
+            capabilities: None,
         }
     }
 
-    /// 内置：英语（按「产出能力 + 语域」拆，而不是按难度）。
-    pub fn builtin_language_en() -> Self {
+    /// 内置：翻译。原文是引文，首答是译文与取舍说明，并默认挂阅读器 + Anki。
+    pub fn builtin_translation() -> Self {
         Self {
-            id: "language-en".into(),
-            label: "英语".into(),
-            axis_label: "你要拿它做什么".into(),
-            default_level: "use".into(),
-            max_chars: 320,
+            id: "translation".into(),
+            label: "翻译".into(),
+            axis_label: "译文用途".into(),
+            default_level: "natural".into(),
+            max_chars: 380,
             sections: vec![
-                "此语境释义".into(),
-                "词性与常见搭配".into(),
-                "例句".into(),
-                "易混 / 语域".into(),
+                "译文".into(),
+                "关键表达".into(),
+                "语域 / 取舍".into(),
                 "下一步".into(),
             ],
             levels: vec![
                 CardLevel {
-                    id: "recognize".into(),
-                    label: "认得".into(),
-                    stop: "只需读到时不卡住：给此语境的一句话释义 + 一个例句。不给词源、不列多个义项、不辨析近义词。".into(),
+                    id: "literal".into(),
+                    label: "直译".into(),
+                    stop: "优先保留原文结构：给准确译文，只解释必要的词义，不追求中文顺滑。".into(),
                 },
                 CardLevel {
-                    id: "use".into(),
-                    label: "会用".into(),
-                    stop: "要能自己造句：给词性、2–3 个高频搭配、一个自然例句（可给中文对照）。不展开语域细节。".into(),
+                    id: "natural".into(),
+                    label: "自然".into(),
+                    stop: "译成自然、可读的中文：可以调整语序和搭配，但要保留原意与语气。".into(),
                 },
                 CardLevel {
-                    id: "register".into(),
-                    label: "用得对".into(),
-                    stop: "要说得体：给语域（正式/口语/冒犯）、易混词差异、常见误用，必要时指出搭配限制。".into(),
+                    id: "nuanced".into(),
+                    label: "传神".into(),
+                    stop: "在自然的基础上保留语域、双关、节奏和言外之意；说明做了哪些取舍。".into(),
                 },
             ],
-            system: "你是英语学习卡片：解释用户选中的词或短语在**这句话里**的意思与用法。回答显示在浮层卡片里，不替换主线对话。".into(),
+            system: "你是翻译卡片：把用户选中的原文译成中文，并按给定小节说明关键表达和取舍。回答显示在浮层卡片里，不替换主线对话。".into(),
+            selection: Some(SelectionAction {
+                action_label: "翻译".into(),
+                default_prompt: "请翻译这段内容。".into(),
+                ask_placeholder: "就这段内容问点什么…".into(),
+                followup_placeholder: "继续追问这张翻译卡".into(),
+            }),
+            capabilities: Some(CardCapabilities {
+                reader: Some(ReaderCapability {
+                    source_lang: Some("en".into()),
+                    target_lang: Some("zh-CN".into()),
+                }),
+                anki: Some(AnkiCapability {
+                    deck: "StudyDeck".into(),
+                    note_type: "Basic".into(),
+                    fields: BTreeMap::new(),
+                    tags: vec!["translation".into()],
+                }),
+            }),
         }
     }
 
     pub fn builtins() -> Vec<Self> {
-        vec![Self::builtin_tech(), Self::builtin_language_en()]
+        vec![Self::builtin_tech(), Self::builtin_translation()]
     }
 }

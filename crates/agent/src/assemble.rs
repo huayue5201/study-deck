@@ -155,6 +155,28 @@ impl ContextAssembler for MainAssembler {
                 root.display()
             )));
         }
+        if !request.scope_roots.is_empty() {
+            let list = request
+                .scope_roots
+                .iter()
+                .map(|path| format!("- {}", path.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            system.push(Block::system(format!(
+                "用户在本会话中允许你只读访问这些目录：\n{list}\n用户提到路径、让你看看/读一下/分析某个文件时，先用 read_file（不确定目录内容就先 list_dir），不要凭记忆猜文件内容。不要读取 .env、密钥等敏感文件，也不要尝试写文件。"
+            )));
+        }
+        if !request.files.is_empty() {
+            let list = request
+                .files
+                .iter()
+                .map(|path| format!("- {}", path.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            system.push(Block::system(format!(
+                "用户本轮指定了这些文件（只读）：\n{list}\n先用 read_file 查看相关内容，再回答或讨论；不要臆测文件里没有写的内容。"
+            )));
+        }
 
         let fixed: usize = system
             .iter()
@@ -228,6 +250,29 @@ impl ContextAssembler for CardAssembler {
             system.push_str(&format!(
                 "\n全文控制在 {} 字以内。只展开一层：出现新的前置概念时只报名字，绝不继续解释。\n",
                 profile.max_chars
+            ));
+        }
+
+        if !request.scope_roots.is_empty() {
+            let list = request
+                .scope_roots
+                .iter()
+                .map(|path| format!("- {}", path.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            system.push_str(&format!(
+                "\n用户在本会话中允许你只读访问这些目录：\n{list}\n用户提到路径、让你看看/读一下/分析某个文件时，先用 read_file（不确定目录内容就先 list_dir），不要凭记忆猜。不要读敏感文件，也不要写文件。\n"
+            ));
+        }
+        if !request.files.is_empty() {
+            let list = request
+                .files
+                .iter()
+                .map(|path| format!("- {}", path.display()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            system.push_str(&format!(
+                "\n用户本轮指定了这些文件（只读）：\n{list}\n先用 read_file 查看相关内容，再回答。\n"
             ));
         }
 
@@ -371,6 +416,8 @@ mod tests {
             topic: None,
             seed: Some(seed()),
             project_root: None,
+            files: Vec::new(),
+            scope_roots: Vec::new(),
             card_kind: None,
             profile: None,
             level: None,
@@ -416,6 +463,8 @@ mod tests {
             topic: None,
             seed: None,
             project_root: None,
+            files: Vec::new(),
+            scope_roots: Vec::new(),
             card_kind: None,
             profile: None,
             level: None,
@@ -446,6 +495,8 @@ mod tests {
             topic: None,
             seed: None,
             project_root: None,
+            files: Vec::new(),
+            scope_roots: Vec::new(),
             card_kind: None,
             profile: None,
             level: None,
@@ -508,6 +559,8 @@ mod tests {
             topic: Some(topic),
             seed: None,
             project_root: None,
+            files: Vec::new(),
+            scope_roots: Vec::new(),
             card_kind: None,
             profile: None,
             level: None,
@@ -552,14 +605,16 @@ mod profile_tests {
             topic: None,
             seed: None,
             project_root: None,
+            files: Vec::new(),
+            scope_roots: Vec::new(),
             history: vec![],
         }
     }
 
     #[test]
     fn ask_card_skips_template_sections_and_levels() {
-        let profile = CardProfile::builtin_language_en();
-        let mut request = card_request(Some(profile), Some("use"));
+        let profile = CardProfile::builtin_translation();
+        let mut request = card_request(Some(profile), Some("natural"));
         request.card_kind = Some(CardKind::Ask);
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks[0].text;
@@ -570,31 +625,31 @@ mod profile_tests {
 
     #[test]
     fn card_system_follows_profile_level_and_sections() {
-        let profile = CardProfile::builtin_language_en();
-        let request = card_request(Some(profile), Some("register"));
+        let profile = CardProfile::builtin_translation();
+        let request = card_request(Some(profile), Some("nuanced"));
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks.first().expect("system block").text;
 
-        assert!(system.contains("词性与常见搭配"), "小节来自模板: {system}");
-        assert!(system.contains("用得对"), "档位名来自模板: {system}");
-        assert!(system.contains("语域"), "档位停止条件来自模板: {system}");
+        assert!(system.contains("关键表达"), "小节来自模板: {system}");
+        assert!(system.contains("传神"), "档位名来自模板: {system}");
+        assert!(system.contains("取舍"), "档位停止条件来自模板: {system}");
         assert!(!system.contains("能调"), "不应混入 tech 范式: {system}");
     }
 
     #[test]
     fn unknown_level_falls_back_to_default_level() {
-        let profile = CardProfile::builtin_language_en();
+        let profile = CardProfile::builtin_translation();
         let request = card_request(Some(profile), Some("does-not-exist"));
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks.first().expect("system block").text;
-        // 默认档是 use
-        assert!(system.contains("会用"), "回落到 default_level: {system}");
+        // 默认档是 natural
+        assert!(system.contains("自然"), "回落到 default_level: {system}");
     }
 
     #[test]
     fn english_locale_asks_for_an_english_answer() {
-        let profile = CardProfile::builtin_language_en();
-        let mut request = card_request(Some(profile), Some("use"));
+        let profile = CardProfile::builtin_translation();
+        let mut request = card_request(Some(profile), Some("natural"));
         request.locale = Some("en".into());
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks.first().expect("system block").text;
@@ -606,9 +661,9 @@ mod profile_tests {
 
     #[test]
     fn blank_axis_label_does_not_leave_empty_brackets() {
-        let mut profile = CardProfile::builtin_language_en();
+        let mut profile = CardProfile::builtin_translation();
         profile.axis_label = String::new();
-        let request = card_request(Some(profile), Some("use"));
+        let request = card_request(Some(profile), Some("natural"));
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks.first().expect("system block").text;
         assert!(!system.contains("（）"), "空轴名不应留下空括号: {system}");
@@ -616,9 +671,9 @@ mod profile_tests {
 
     #[test]
     fn invalid_profile_falls_back_to_tech() {
-        let mut broken = CardProfile::builtin_language_en();
+        let mut broken = CardProfile::builtin_translation();
         broken.levels.clear();
-        let request = card_request(Some(broken), Some("register"));
+        let request = card_request(Some(broken), Some("nuanced"));
         let blocks = CardAssembler::new(request.profile.clone()).assemble(&request);
         let system = &blocks.first().expect("system block").text;
         assert!(

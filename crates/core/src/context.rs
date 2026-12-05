@@ -18,6 +18,14 @@ pub enum Mode {
     Card,
 }
 
+/// 会话级只读路径授权的类型。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScopeKind {
+    File,
+    Dir,
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnRequest {
     pub mode: Mode,
@@ -44,6 +52,10 @@ pub struct TurnRequest {
     pub seed: Option<SessionSeed>,
     /// 本次会话所属项目根目录；存在时开放只读文件工具。
     pub project_root: Option<PathBuf>,
+    /// 用户本轮显式指定的文件；只允许只读访问这些文件。
+    pub files: Vec<PathBuf>,
+    /// 本会话已授权的目录；工具只能在这些目录内工作。
+    pub scope_roots: Vec<PathBuf>,
     pub history: Vec<Message>,
 }
 

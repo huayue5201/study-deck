@@ -81,7 +81,7 @@ export function SettingsPanel({ presets, settings, onSaved, onClose }: Props) {
         </label>
         <SettingsForm presets={presets} initial={settings} submitLabel={t('保存')} onSaved={onSaved} />
         <div className="export-row">
-          <span className="muted small">{t('导出账本：')}</span>
+          <span className="muted small">{t('导出知识库：')}</span>
           <button className="link" onClick={() => void downloadExport('md')}>
             Markdown
           </button>
@@ -95,7 +95,7 @@ export function SettingsPanel({ presets, settings, onSaved, onClose }: Props) {
             <span className="muted small">
               {kb === null
                 ? t('读取中…')
-                : `${kb} KB · ${counts?.cards ?? 0} ${t('张卡')} · ${counts?.messages ?? 0} ${t('条消息')} · ${counts?.entries ?? 0} ${t('条账本')}`}
+                : `${kb} KB · ${counts?.cards ?? 0} ${t('张卡')} · ${counts?.messages ?? 0} ${t('条消息')} · ${counts?.entries ?? 0} ${t('条记录')}`}
             </span>
           </div>
           <p className="muted small">

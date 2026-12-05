@@ -1,21 +1,37 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { pickFiles } from '../lib/api'
 import { useI18n } from '../lib/i18n'
 import { isImeComposing } from '../lib/ime'
 
 interface Props {
   disabled: boolean
-  onSend: (text: string) => void
-  examples?: string[]
+  onSend: (text: string, files: string[]) => void
   /** 输入框下方的状态行：模型、token 等 */
   status?: ReactNode
   /** 外部填入一段草稿（例如“就选中内容追问”），id 变化才覆盖 */
   prefill?: { id: number; text: string } | null
+  /** 会话切换时清空本地的文件引用 */
+  sessionKey?: string
 }
 
-export function Composer({ disabled, onSend, examples = [], status, prefill }: Props) {
+export function Composer({
+  disabled,
+  onSend,
+  status,
+  prefill,
+  sessionKey,
+}: Props) {
   const { t } = useI18n()
   const [value, setValue] = useState('')
+  const [files, setFiles] = useState<string[]>([])
+  const [picking, setPicking] = useState(false)
+  const [pickError, setPickError] = useState(false)
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+
+  useEffect(() => {
+    setFiles([])
+    setPickError(false)
+  }, [sessionKey])
 
   useEffect(() => {
     if (!prefill) return
@@ -26,29 +42,68 @@ export function Composer({ disabled, onSend, examples = [], status, prefill }: P
     input.setSelectionRange(prefill.text.length, prefill.text.length)
   }, [prefill])
 
+  const openPicker = async () => {
+    if (picking || disabled) return
+    setPicking(true)
+    setPickError(false)
+    try {
+      const picked = await pickFiles()
+      setFiles((current) => {
+        const merged = [...current]
+        for (const path of picked) {
+          if (!merged.includes(path) && merged.length < 8) merged.push(path)
+        }
+        return merged
+      })
+    } catch {
+      setPickError(true)
+    } finally {
+      setPicking(false)
+    }
+  }
+
   const submit = () => {
     const text = value.trim()
-    if (!text || disabled) return
+    if (disabled || picking || (!text && files.length === 0)) return
     setValue('')
-    onSend(text)
+    onSend(text || t('请先查看这些文件。'), files)
   }
 
   return (
     <div className="composer">
-      {examples.length > 0 && (
-        <div className="examples">
-          {examples.map((example) => (
-            <button key={example} onClick={() => setValue(example)}>
-              {example}
+      <div className="composer-files">
+        <button
+          type="button"
+          className="file-toggle"
+          onClick={() => void openPicker()}
+          disabled={picking || disabled || files.length >= 8}
+        >
+          {picking ? t('正在打开文件选择器…') : `＋ ${t('添加附件')}`}
+        </button>
+        {pickError && <span className="file-error">{t('未能打开文件选择器，请重试')}</span>}
+        {files.map((file) => (
+          <span className="file-chip" key={file} title={file}>
+            <span className="file-chip-name">{file.split('/').pop() || file}</span>
+            <button
+              type="button"
+              className="file-chip-remove"
+              aria-label={t('移除附件')}
+              onClick={() => setFiles((current) => current.filter((item) => item !== file))}
+            >
+              ×
             </button>
-          ))}
-        </div>
-      )}
+          </span>
+        ))}
+      </div>
       <div className="composer-row">
         <textarea
           ref={inputRef}
           value={value}
-          placeholder={t('输入问题…（Enter 发送，Shift+Enter 换行）')}
+          placeholder={
+            files.length > 0
+              ? t('询问附件内容，或直接发送让我先阅读')
+              : t('输入问题…（Enter 发送，Shift+Enter 换行）')
+          }
           rows={3}
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={(event) => {
@@ -58,7 +113,7 @@ export function Composer({ disabled, onSend, examples = [], status, prefill }: P
             }
           }}
         />
-        <button className="send" onClick={submit} disabled={disabled || !value.trim()}>
+        <button className="send" onClick={submit} disabled={disabled || picking || (!value.trim() && files.length === 0)}>
           {t('发送')}
         </button>
       </div>

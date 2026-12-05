@@ -36,6 +36,8 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_stream::wrappers::BroadcastStream;
 use tokio_util::sync::CancellationToken;
 
+mod anki;
+mod paths;
 mod profiles;
 mod secrets;
 mod settings;
@@ -64,6 +66,7 @@ pub const CAPS: &[&str] = &[
     "resolve",
     "files",
     "storage",
+    "anki",
 ];
 
 #[derive(rust_embed::RustEmbed)]
@@ -240,6 +243,10 @@ pub async fn run_with_ready(
             get(get_session).delete(delete_session),
         )
         .route(
+            "/api/sessions/{id}/paths",
+            get(session_paths).delete(remove_session_path),
+        )
+        .route(
             "/api/sessions/{id}/meta",
             axum::routing::patch(rename_session),
         )
@@ -270,12 +277,14 @@ pub async fn run_with_ready(
         )
         .route("/api/topics/{id}/outline/parse", post(parse_topic_outline))
         .route("/api/chat", post(chat))
+        .route("/api/pick-files", post(pick_files))
         .route("/api/ask", post(ask))
         .route("/api/turns", get(list_turns))
         .route("/api/turns/{id}", get(get_turn))
         .route("/api/turns/{id}/events", get(turn_events))
         .route("/api/turns/{id}/cancel", post(cancel_turn))
         .route("/api/cards/{id}", get(card_detail).delete(delete_card))
+        .route("/api/cards/{id}/anki", get(anki_preview).post(anki_add))
         .route("/api/glossary", get(list_glossary).post(add_glossary))
         .route("/api/glossary/match", get(match_glossary))
         .route("/api/entries/{id}", get(entry_detail))
@@ -561,6 +570,9 @@ async fn get_session(
         "topic": topic,
         "origin": origin,
         "usage": usage,
+        "paths": state.store.session_paths(&id).unwrap_or_default().into_iter()
+            .map(|item| json!({"path": item.path.to_string_lossy(), "kind": item.kind}))
+            .collect::<Vec<_>>(),
         "active_turn": state.registry.list(true).into_iter()
             .find(|turn| turn.session_id == id)
             .map(|turn| turn.id),
@@ -1060,6 +1072,37 @@ async fn delete_session(
     }
 }
 
+async fn session_paths(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    match state.store.session_paths(&id) {
+        Ok(items) => Json(json!({
+            "paths": items.into_iter()
+                .map(|item| json!({"path": item.path.to_string_lossy(), "kind": item.kind}))
+                .collect::<Vec<_>>()
+        }))
+        .into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+async fn remove_session_path(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<PathQuery>,
+) -> impl IntoResponse {
+    match state.store.remove_session_path(&id, &query.path) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
 // ---------- 一轮对话 ----------
 
 struct TurnSpec {
@@ -1071,6 +1114,10 @@ struct TurnSpec {
     card_id: Option<String>,
     card_history: Option<String>,
     project_root: Option<PathBuf>,
+    /// 用户本轮显式指定的文件；只读访问。
+    files: Vec<PathBuf>,
+    /// 本会话已授权的目录。
+    scope_roots: Vec<PathBuf>,
     /// 回答语言：Some("en") 跟随英文界面
     locale: Option<String>,
     /// 卡片类型：解释卡 / 手动问答卡
@@ -1216,9 +1263,7 @@ fn begin_turn(state: &Arc<AppState>, spec: TurnSpec) -> Result<StartedTurn, Resp
                 .profile_id
                 .as_deref()
                 .and_then(|id| state.profiles.get(id))
-                .or_else(|| {
-                    card_profile.and_then(|id| state.profiles.get(id))
-                })
+                .or_else(|| card_profile.and_then(|id| state.profiles.get(id)))
                 .or_else(|| {
                     session_profile
                         .as_deref()
@@ -1227,10 +1272,11 @@ fn begin_turn(state: &Arc<AppState>, spec: TurnSpec) -> Result<StartedTurn, Resp
                 .or_else(|| state.profiles.active())
                 .unwrap_or_else(CardProfile::builtin_tech);
             // 档位同理：请求显式指定优先，否则沿用卡片上次用的档位
-            let requested_level = spec
-                .level
-                .as_deref()
-                .or_else(|| existing_card.as_ref().and_then(|card| card.level.as_deref()));
+            let requested_level = spec.level.as_deref().or_else(|| {
+                existing_card
+                    .as_ref()
+                    .and_then(|card| card.level.as_deref())
+            });
             let level = profile
                 .resolved_level(requested_level)
                 .map(|level| level.id.clone());
@@ -1392,6 +1438,8 @@ fn begin_turn(state: &Arc<AppState>, spec: TurnSpec) -> Result<StartedTurn, Resp
         topic,
         seed,
         project_root,
+        files: spec.files.clone(),
+        scope_roots: spec.scope_roots.clone(),
         profile: resolved_profile,
         level: Some(resolved_level.unwrap_or_default()).filter(|value| !value.is_empty()),
         locale: spec.locale,
@@ -1636,10 +1684,82 @@ struct ChatBody {
     parent_text: Option<String>,
     /// 回答语言（zh/en）
     locale: Option<String>,
+    /// 用户本轮显式指定的文件（绝对路径或 ~/...）；只读访问。
+    #[serde(default)]
+    files: Vec<String>,
 }
 
 fn default_mode() -> String {
     "main".into()
+}
+
+/// 最多允许一次引用几个文件，避免把上下文塞爆。
+const MAX_ATTACHED_FILES: usize = 8;
+
+fn apply_scopes(state: &AppState, session_id: &str, text: &str) {
+    for grant in paths::scopes_for_text(text) {
+        let _ = state
+            .store
+            .add_session_path(session_id, &grant.path, grant.kind);
+    }
+}
+
+/// 打开系统文件选择器。返回空列表表示用户取消。
+async fn pick_files() -> Response {
+    #[cfg(target_os = "macos")]
+    {
+        match tokio::task::spawn_blocking(|| {
+            rfd::FileDialog::new()
+                .set_title("选择要引用的文件")
+                .pick_files()
+        })
+        .await
+        {
+            Ok(Some(paths)) => {
+                let paths: Vec<String> = paths
+                    .into_iter()
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                Json(json!({ "paths": paths })).into_response()
+            }
+            Ok(None) => Json(json!({ "paths": [] })).into_response(),
+            Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        api_error(
+            StatusCode::NOT_IMPLEMENTED,
+            "当前平台暂不支持系统文件选择器",
+        )
+    }
+}
+
+fn authorized_paths(state: &AppState, session_id: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let stored = state.store.session_paths(session_id).unwrap_or_default();
+    let mut roots = Vec::new();
+    let mut files = Vec::new();
+    for item in stored {
+        match item.kind {
+            studydeck_core::ScopeKind::Dir => roots.push(item.path),
+            studydeck_core::ScopeKind::File => files.push(item.path),
+        }
+    }
+    (roots, files)
+}
+
+fn resolve_attached_files(raw: &[String]) -> Result<Vec<PathBuf>, String> {
+    if raw.len() > MAX_ATTACHED_FILES {
+        return Err(format!("一次最多引用 {MAX_ATTACHED_FILES} 个文件"));
+    }
+    let mut files: Vec<PathBuf> = Vec::new();
+    for value in raw {
+        let path = agent::tool::attachment_path(value).map_err(|err| err.to_string())?;
+        if !files.contains(&path) {
+            files.push(path);
+        }
+    }
+    Ok(files)
 }
 
 async fn chat(State(state): State<Arc<AppState>>, Json(body): Json<ChatBody>) -> Response {
@@ -1655,6 +1775,17 @@ async fn chat(State(state): State<Arc<AppState>>, Json(body): Json<ChatBody>) ->
     } else {
         Mode::Main
     };
+    let explicit_files = match resolve_attached_files(&body.files) {
+        Ok(files) => files,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, err),
+    };
+    apply_scopes(&state, &body.session_id, &body.text);
+    let (scope_roots, mut files) = authorized_paths(&state, &body.session_id);
+    for file in explicit_files {
+        if !files.iter().any(|item| item == &file) {
+            files.push(file);
+        }
+    }
     let spec = TurnSpec {
         session_id: body.session_id.into(),
         mode,
@@ -1665,6 +1796,8 @@ async fn chat(State(state): State<Arc<AppState>>, Json(body): Json<ChatBody>) ->
         card_history: body.card_history,
         card_kind: body.kind.as_deref().and_then(CardKind::parse),
         project_root: None,
+        files,
+        scope_roots,
         profile_id: body.profile_id,
         level: body.level,
         nest_from: body.parent_card_id,
@@ -1747,6 +1880,8 @@ async fn ask(State(state): State<Arc<AppState>>, Json(body): Json<AskBody>) -> R
         }
     };
 
+    apply_scopes(&state, session.id.as_str(), &body.text);
+    let (scope_roots, files) = authorized_paths(&state, session.id.as_str());
     let spec = TurnSpec {
         session_id: session.id,
         mode: Mode::Main,
@@ -1761,6 +1896,8 @@ async fn ask(State(state): State<Arc<AppState>>, Json(body): Json<AskBody>) -> R
         } else {
             Some(PathBuf::from(cwd))
         },
+        files,
+        scope_roots,
         profile_id: None,
         level: None,
         nest_from: None,
@@ -2059,6 +2196,70 @@ async fn card_detail(
             Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
         },
         Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    }
+}
+
+fn anki_capability(state: &AppState, card: &Card) -> Option<studydeck_core::AnkiCapability> {
+    card.profile_id
+        .as_deref()
+        .and_then(|id| state.profiles.get(id))
+        .and_then(|profile| profile.capabilities)
+        .and_then(|capabilities| capabilities.anki)
+}
+
+async fn anki_preview(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+) -> impl IntoResponse {
+    let card = match state.store.card_by_id(&id) {
+        Ok(Some(card)) => card,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "卡片不存在").into_response(),
+        Err(err) => {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+        }
+    };
+    let Some(capability) = anki_capability(&state, &card) else {
+        return api_error(StatusCode::BAD_REQUEST, "这张卡的模板没有启用 Anki").into_response();
+    };
+    let stored = state.store.card_artifact(&id, "anki").ok().flatten();
+    let note_id = stored.clone();
+    match anki::preview(&card, &capability, stored).await {
+        Ok(preview) => Json(preview).into_response(),
+        Err(reason) => {
+            Json(anki::Preview::unavailable(&capability, reason, note_id)).into_response()
+        }
+    }
+}
+
+async fn anki_add(
+    State(state): State<Arc<AppState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut body): Json<anki::AddBody>,
+) -> impl IntoResponse {
+    let card = match state.store.card_by_id(&id) {
+        Ok(Some(card)) => card,
+        Ok(None) => return api_error(StatusCode::NOT_FOUND, "卡片不存在").into_response(),
+        Err(err) => {
+            return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()).into_response()
+        }
+    };
+    if anki_capability(&state, &card).is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "这张卡的模板没有启用 Anki").into_response();
+    }
+    for tag in ["studydeck", &format!("studydeck-card-{id}")] {
+        if !body.tags.iter().any(|item| item == tag) {
+            body.tags.push(tag.into());
+        }
+    }
+    match anki::add(&body).await {
+        Ok(note_id) => {
+            if let Err(err) = state.store.set_card_artifact(&id, "anki", &note_id) {
+                return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string())
+                    .into_response();
+            }
+            Json(json!({ "ok": true, "note_id": note_id })).into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_GATEWAY, err).into_response(),
     }
 }
 

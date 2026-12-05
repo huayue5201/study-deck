@@ -20,7 +20,6 @@ const PALETTE = [
 /** 内置模板用固定色，避免哈希把它们分到不合适的颜色上。 */
 const BUILTIN: Record<string, string> = {
   tech: '#e1b46a',
-  'language-en': '#7fb7e8',
 }
 
 export function profileColor(id?: string | null): string {

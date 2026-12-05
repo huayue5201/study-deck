@@ -5,6 +5,7 @@ import { OriginBanner } from './components/OriginBanner'
 import { PromoteDialog } from './components/PromoteDialog'
 import { TopicPage } from './components/TopicPage'
 import { MessageList } from './components/MessageList'
+import { SuspendedRail, type SuspendedCard } from './components/SuspendedRail'
 import { CardLayer } from './components/CardLayer'
 import { GlossaryPanel } from './components/GlossaryPanel'
 import { SetupGate } from './components/SetupGate'
@@ -17,6 +18,7 @@ import {
   fetchHealth,
   fetchProviders,
   fetchSession,
+  fetchSessionPaths,
   fetchSettings,
   listGlossary,
   listProfiles,
@@ -24,6 +26,7 @@ import {
   deleteSession,
   listSessions,
   matchEntry,
+  removeSessionPath,
   renameSession,
   setSessionProfile,
   saveGlossary,
@@ -38,11 +41,13 @@ import { useI18n } from './lib/i18n'
 import { isImeComposing } from './lib/ime'
 import { readAnchor } from './lib/selection'
 import { cardHistoryText, cardThreadState, originalAnswer } from './lib/cardThread'
+import { selectionOf } from './lib/cardSelection'
 import { stripMarkdown } from './lib/markdown'
 import {
   FALLBACK_PROFILE,
   MASTERY_LABEL,
   type Anchor,
+  type AuthorizedPath,
   type CardProfile,
   type CardRecord,
   type CardTurn,
@@ -77,12 +82,6 @@ const newLocalId = () =>
 
 const OUTLINE_PROMPT =
   '请基于这个专题起点，先给我一个 3–5 条的学习地图：每条只写主题、与其它条目的先修关系和目标深度；先不要展开正文，等我确认。'
-
-const EXAMPLES = [
-  '讲讲采样定理，并指出哪些概念我现在可以不懂',
-  '帮我理解 React 的 key 到底在解决什么问题',
-  '我在学 Rust 所有权，给一个我能跑的小例子',
-]
 
 function toolLabel(
   name: string,
@@ -133,7 +132,7 @@ function sameAnchorRecord(record: CardRecord, anchor: Anchor, parentCardId: stri
   )
 }
 
-/** 账本标题：优先取引文的第一个短句（整段长句塞进 term 会变成垃圾条目） */
+/** 知识库标题：优先取引文的第一个短句（整段长句塞进 term 会变成垃圾条目） */
 function suggestTerm(quote: string): string {
   const text = quote.replace(/\s+/g, ' ').trim()
   const cut = text.slice(0, 40).search(/[，。；：、,.;:!?！？]/)
@@ -141,7 +140,7 @@ function suggestTerm(quote: string): string {
   return text.slice(0, 24)
 }
 
-/** 卡片档位是用户自定义的；账本仍按三档 Depth 记账，这里做一次映射。 */
+/** 卡片档位是用户自定义的；知识库仍按三档 Depth 记账，这里做一次映射。 */
 function depthForLevel(profile: CardProfile, level: string): Depth {
   if (level === 'can_use' || level === 'can_tune' || level === 'can_derive') return level
   const index = profile.levels.findIndex((item) => item.id === level)
@@ -207,6 +206,7 @@ export default function App() {
   const { t, lang } = useI18n()
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [messages, setMessages] = useState<Message[]>([])
+  const [authorizedPaths, setAuthorizedPaths] = useState<AuthorizedPath[]>([])
   const [usage, setUsage] = useState<SessionUsage | null>(null)
   const [origin, setOrigin] = useState<SessionOrigin | null>(null)
   const [topic, setTopic] = useState<Topic | null>(null)
@@ -226,6 +226,8 @@ export default function App() {
   // 层级不再用 path + branches 两套状态：路径由 parent 链派生，分支就是兄弟节点。
   const [cards, setCards] = useState<Record<string, OpenCardState>>({})
   const [focusId, setFocusId] = useState<string | null>(null)
+  // 挂起 = 收起卡片层，但保留树和当前焦点；标记回到来源消息旁边
+  const [suspended, setSuspended] = useState<SuspendedCard[]>([])
   // 每棵子树上次看到的最深处：切分支时能回到原位
   const rememberedFocusRef = useRef<Record<string, string>>({})
   /** 流式生成中被删掉的卡：等拿到真实 id 后补一次服务端删除，避免留下孤儿行 */
@@ -238,13 +240,15 @@ export default function App() {
   const abortersRef = useRef<Set<AbortController>>(new Set())
   // openCard 互斥：连着划两段词时只认第一个，避免两张卡抢焦点
   const openingRef = useRef(false)
-  // 从账本恢复：等目标会话渲染完再挂节点，避免被「切会话清空卡片树」的 effect 冲掉
+  // 从知识库恢复：等目标会话渲染完再挂节点，避免被「切会话清空卡片树」的 effect 冲掉
   const pendingRestoreRef = useRef<{ sessionId: string; card: OpenCardState } | null>(null)
 
   // 换会话时清空卡片树；关闭卡片栈不清（同会话内再打开还能切回分支）
   useEffect(() => {
     setCards({})
     setFocusId(null)
+    setSuspended([])
+    setPinned(false)
     rememberedFocusRef.current = {}
     const pendingRestore = pendingRestoreRef.current
     if (pendingRestore && pendingRestore.sessionId === sessionId) {
@@ -263,7 +267,7 @@ export default function App() {
     void fetchSession(sessionId)
       .then((view) => {
         if (!alive) return
-        // 冷启动也要有账本缓存，否则同锚点复用永远不命中，每次重开都白花一次模型调用
+        // 冷启动也要有知识库缓存，否则同锚点复用永远不命中，每次重开都白花一次模型调用
         sessionCardsRef.current = view.cards
         // 只把卡片记录留作「内容复用」的缓存；**不铺进树**。
         // 历史卡的子孙属于当时的上下文，换个上下文再打开不该继承。
@@ -287,6 +291,8 @@ export default function App() {
     }
     return out
   }, [cards, focusId])
+  const chainRef = useRef(chain)
+  chainRef.current = chain
   const card = chain.length > 0 ? chain[chain.length - 1] : null
 
   /**
@@ -557,6 +563,31 @@ export default function App() {
   const [askDraft, setAskDraft] = useState('')
   const [copiedSelection, setCopiedSelection] = useState(false)
   const [streamingId, setStreamingId] = useState<string | null>(null)
+  useEffect(() => {
+    if (!sessionId) {
+      setAuthorizedPaths([])
+      return
+    }
+    let cancelled = false
+    fetchSessionPaths(sessionId)
+      .then((paths) => {
+        if (!cancelled) setAuthorizedPaths(paths)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, messages.length, streamingId])
+
+  const forgetPath = useCallback(
+    async (path: string) => {
+      if (!sessionId) return
+      await removeSessionPath(sessionId, path).catch(() => undefined)
+      setAuthorizedPaths((current) => current.filter((item) => item.path !== path))
+    },
+    [sessionId],
+  )
+
   /** 中止所有在跑的流（切会话/删会话）：否则旧流的 token 会写进新会话 */
   const abortStreams = useCallback(() => {
     for (const controller of abortersRef.current) controller.abort()
@@ -975,10 +1006,16 @@ export default function App() {
     [refreshSessions, refreshTopics, newSession],
   )
 
-  const sendMain = useCallback(async (text: string, options?: { saveOutline?: boolean }) => {
+  const sendMain = useCallback(
+    async (text: string, options?: { saveOutline?: boolean; files?: string[] }) => {
     const sid = sessionRef.current
     if (!sid) return
     setError(null)
+    // 把附件名写进用户消息：既让用户看见“这条带了什么”，也避免下一轮误以为没带
+    const attachments = options?.files?.length
+      ? `\n\n📎 ${options.files.map((path) => path.split('/').pop() || path).join('、')}`
+      : ''
+    const visibleText = text + attachments
     let streamed = ''
 
     const draft: Message = {
@@ -990,7 +1027,7 @@ export default function App() {
     }
     setMessages((current) => [
       ...current,
-      { ...draft, id: `user-${Date.now()}`, role: 'user', text },
+      { ...draft, id: `user-${Date.now()}`, role: 'user', text: visibleText },
       draft,
     ])
     assistantIdRef.current = draft.id
@@ -999,7 +1036,9 @@ export default function App() {
     abortersRef.current.add(controller)
 
     try {
-      await streamChat({ session_id: sid, mode: 'main', text, locale: lang }, (frame) => {
+      await streamChat(
+        { session_id: sid, mode: 'main', text: visibleText, locale: lang, files: options?.files },
+        (frame) => {
         if (frame.type === 'assistant_start') {
           const liveId = assistantIdRef.current
           assistantIdRef.current = frame.message_id
@@ -1044,7 +1083,9 @@ export default function App() {
           .catch(() => undefined)
       }
     }
-  }, [refreshSessions, refreshTopics, topic, beginTool, finishTool, clearTool])
+    },
+    [refreshSessions, refreshTopics, topic, beginTool, finishTool, clearTool],
+  )
 
   /** 生成/重新生成卡片首答：这是卡片原始数据，追问不参与。 */
   const runCardAnswer = useCallback(
@@ -1337,6 +1378,17 @@ export default function App() {
 
   /** 当前卡实际使用的模板（卡自身 profileId 优先，否则会话模板） */
   const cardProfile = useMemo(() => profileOf(card?.profileId), [profileOf, card?.profileId])
+  const cardSelection = useMemo(() => selectionOf(cardProfile, t), [cardProfile, t])
+  /** 浮窗动作跟随选区来源：主对话用会话模板，卡片内划词继承父卡模板。 */
+  const pendingProfile = useMemo(() => {
+    const fromCard = pending?.fromCardId
+      ? Object.values(cards).find(
+          (item) => item.localId === pending.fromCardId || item.id === pending.fromCardId,
+        )
+      : null
+    return fromCard?.profileId ? profileOf(fromCard.profileId) : sessionProfile
+  }, [pending?.fromCardId, cards, profileOf, sessionProfile])
+  const pendingSelection = useMemo(() => selectionOf(pendingProfile, t), [pendingProfile, t])
 
   /**
    * 卡内切换模板：换模板等于换「怎么读这段内容」，所以按新模板重新生成一张
@@ -1352,7 +1404,9 @@ export default function App() {
         card.localId,
         card.anchor,
         level,
-        card.kind === 'ask' ? card.question : t('请解释这段内容。'),
+        card.kind === 'ask'
+          ? card.question
+          : selectionOf(target, t).default_prompt,
         card.id,
         card.sourceText,
         card.parentCardId,
@@ -1365,7 +1419,7 @@ export default function App() {
   )
 
   const saveCard = useCallback(async () => {
-    // 流式中的答案不完整，别写进账本（服务端会自己持久化卡片正文）
+    // 流式中的答案不完整，别写进知识库（服务端会自己持久化卡片正文）
     if (!card || card.streaming || !card.answer.trim() || card.saved) return
     const owner = profileOf(card.profileId)
     try {
@@ -1593,7 +1647,7 @@ export default function App() {
             answer: state.answer,
             discussion: [],
             streaming: false,
-            // 有卡片不代表已记账：账本条目只由用户点「保存到账本」产生
+            // 有卡片不代表已记账：知识库条目只由用户点「保存到知识库」产生
             saved: false,
             promotedSessionId: existing.promoted_session_id ?? null,
             parentCardId,
@@ -1612,7 +1666,7 @@ export default function App() {
       }
     }
 
-    // 3) 账本里已经有这个词：先把旧结论摆出来，别再花一次钱
+    // 3) 知识库里已经有这个词：先把旧结论摆出来，别再花一次钱
     try {
       const hit = await matchEntry(suggestTerm(anchor.quote))
       if (hit) {
@@ -1624,7 +1678,7 @@ export default function App() {
           kind: 'explain',
           profileId: sessionProfile.id,
           level,
-          answer: `**已有记录**（${sessionProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是账本里的旧结论。要重新讲一遍点「重新生成」。`,
+          answer: `**已有记录**（${sessionProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是知识库里的旧结论。要重新讲一遍点「重新生成」。`,
           discussion: [],
           streaming: false,
           saved: true,
@@ -1676,7 +1730,7 @@ export default function App() {
       node.localId,
       anchor,
       level,
-      t('请解释这段内容。'),
+      selectionOf(inheritedProfile, t).default_prompt,
       null,
       sourceText,
       parentCardId,
@@ -1689,7 +1743,7 @@ export default function App() {
     }
   }, [sessionProfile, profiles, profileOf, addCard, card, cards, focusOn, pending, runCardAnswer, t])
 
-  /** 从账本恢复：切到卡片所属会话，把整条线程按原样重新挂出来 */
+  /** 从知识库恢复：切到卡片所属会话，把整条线程按原样重新挂出来 */
   const resumeCard = useCallback(
     async (cardId: string) => {
       try {
@@ -1731,10 +1785,43 @@ export default function App() {
     [sessionProfile, addCard, focusOn, switchSession],
   )
 
-  // 关卡片只收起界面：账本只认用户点「保存到账本」，不做自动记账
+  // 关卡片只收起界面：知识库只认用户点「保存到知识库」，不做自动记账
   const closeCard = useCallback(() => {
     setFocusId(null)
     setPinned(false)
+  }, [])
+
+  // 挂起：隐藏卡片层，但记住这一叠卡和当前层，之后从原文标记恢复
+  const suspendCard = useCallback(() => {
+    const current = chainRef.current
+    const top = current[current.length - 1]
+    if (!top || current.length === 0) return
+    const root = current[0]
+    const entry = { rootId: root.localId, focusId: top.localId, depth: current.length }
+    rememberedFocusRef.current[root.localId] = top.localId
+    setSuspended((prev) => [...prev.filter((item) => item.rootId !== root.localId), entry])
+    setFocusId(null)
+    setPinned(false)
+  }, [])
+
+  const restoreSuspended = useCallback(
+    (entry: SuspendedCard) => {
+      const target = cards[entry.focusId]
+        ? entry.focusId
+        : cards[entry.rootId]
+          ? entry.rootId
+          : null
+      setSuspended((prev) => prev.filter((item) => item.rootId !== entry.rootId))
+      if (!target) return
+      rememberedFocusRef.current[entry.rootId] = target
+      setFocusId(target)
+      setPinned(false)
+    },
+    [cards],
+  )
+
+  const dismissSuspended = useCallback((rootId: string) => {
+    setSuspended((prev) => prev.filter((item) => item.rootId !== rootId))
   }, [])
 
   /** 跳到链上第 k 层；跳过的更深层留在树里当分支，随时能切回 */
@@ -1747,8 +1834,8 @@ export default function App() {
     [activeIndex, chain, focusOn],
   )
 
-  // 「回到主线」和关闭卡片是同一件事，别再留两份实现
-  const backToMain = closeCard
+  // 「回到主线」= 挂起，不是关闭；关闭只由卡片右上角 × 触发
+  const backToMain = suspendCard
 
   // 只有手动钉住才进 dock（不再按层数自动切）
   const docked = Boolean(card) && pinned
@@ -1758,7 +1845,7 @@ export default function App() {
     setPending(null)
   }, [focusId])
 
-  // Esc 关闭卡片由 Card 自己处理（它要先播退场动画），这里只负责取消划词浮层
+  // Esc 挂起卡片由 Card 自己处理（它要先播退场动画），这里只负责取消划词浮层
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !card) setPending(null)
@@ -1881,7 +1968,7 @@ export default function App() {
                 className={glossaryOpen ? 'ghost active' : 'ghost'}
                 onClick={() => setGlossaryOpen((value) => !value)}
               >
-                {glossaryOpen ? t('收起账本') : t('账本')}
+                {glossaryOpen ? t('收起知识库') : t('知识库')}
               </button>
             )}
             <div className="menu-wrap">
@@ -1962,17 +2049,45 @@ export default function App() {
             )}
 
             <main className="main">
+        <SuspendedRail
+          cards={cards}
+          suspended={suspended}
+          onRestore={restoreSuspended}
+          onDismiss={dismissSuspended}
+        />
         <section className="chat">
           <MessageList
             messages={messages}
             streamingId={streamingId}
             flashId={flashId}
+            actionLabel={selectionOf(sessionProfile, t).action_label}
             onMouseUp={handleMouseUp}
           />
+          {authorizedPaths.length > 0 && (
+            <div className="session-paths">
+              <span className="session-paths-label">{t('本会话可访问')}</span>
+              {authorizedPaths.map((item) => (
+                <span className="session-path" key={`${item.kind}:${item.path}`} title={item.path}>
+                  <span className="session-path-name">
+                    {item.path.split('/').filter(Boolean).slice(-2).join('/')}
+                    {item.kind === 'dir' ? '/' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="session-path-remove"
+                    aria-label={t('移除访问权限')}
+                    onClick={() => void forgetPath(item.path)}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <Composer
             disabled={!sessionId || streamingId !== null}
-            onSend={sendMain}
-            examples={EXAMPLES.map((item) => t(item))}
+            onSend={(text, files) => void sendMain(text, { files })}
+            sessionKey={sessionId ?? ''}
             status={
               <>
                 <span className="status-model" title={t('当前对话模型')}>
@@ -2029,7 +2144,7 @@ export default function App() {
         >
           <input
             value={askDraft}
-            placeholder={t('就这段内容问点什么…')}
+            placeholder={pendingSelection.ask_placeholder}
             onChange={(event) => setAskDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
@@ -2059,8 +2174,12 @@ export default function App() {
           >
             {copiedSelection ? t('已复制') : t('复制')}
           </button>
-          <button className="explain-btn" onClick={openCard} title={t('不用提问，直接解释这段内容')}>
-            {t('解释')}
+          <button
+            className="explain-btn"
+            onClick={openCard}
+            title={t('不用提问，直接{action}这段内容', { action: pendingSelection.action_label })}
+          >
+            {pendingSelection.action_label}
           </button>
         </div>
       )}
@@ -2078,6 +2197,7 @@ export default function App() {
         profiles={profiles}
         onProfileChange={changeCardProfile}
         onClose={() => void closeCard()}
+        onMinimize={() => void suspendCard()}
         onJump={(index) => void jumpToLayer(index)}
         onToggleDock={() => setPinned((value) => !value)}
         onDeleteNode={deleteNode}
@@ -2090,7 +2210,7 @@ export default function App() {
             card.localId,
             card.anchor,
             level,
-            card.question,
+            card.kind === 'ask' ? card.question : cardSelection.default_prompt,
             card.id,
             card.sourceText,
             card.parentCardId,
@@ -2110,7 +2230,7 @@ export default function App() {
             card.localId,
             card.anchor,
             resolveLevel(cardProfile, card.level),
-            card.kind === 'ask' ? card.question : t('请重新解释这段内容。'),
+            card.kind === 'ask' ? card.question : cardSelection.default_prompt,
             card.id,
             card.sourceText,
             card.parentCardId,

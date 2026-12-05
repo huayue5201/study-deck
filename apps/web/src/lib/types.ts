@@ -6,6 +6,32 @@ export interface CardLevel {
   stop: string
 }
 
+export interface ReaderCapability {
+  source_lang?: string
+  target_lang?: string
+}
+
+export type AnkiFieldSource = 'quote' | 'question' | 'answer'
+
+export interface AnkiCapability {
+  deck: string
+  note_type: string
+  fields?: Record<string, AnkiFieldSource>
+  tags?: string[]
+}
+
+export interface SelectionAction {
+  action_label?: string
+  default_prompt?: string
+  ask_placeholder?: string
+  followup_placeholder?: string
+}
+
+export interface CardCapabilities {
+  reader?: ReaderCapability
+  anki?: AnkiCapability
+}
+
 export interface CardProfile {
   id: string
   label: string
@@ -15,6 +41,18 @@ export interface CardProfile {
   sections: string[]
   levels: CardLevel[]
   system: string
+  selection?: SelectionAction
+  capabilities?: CardCapabilities
+}
+
+export interface AnkiPreview {
+  available: boolean
+  reason?: string
+  deck: string
+  note_type: string
+  fields: Record<string, string>
+  tags: string[]
+  note_id?: string | null
 }
 
 export interface ProfilesResponse {
@@ -165,6 +203,11 @@ export interface SessionUsage {
   turns: number
 }
 
+export interface AuthorizedPath {
+  path: string
+  kind: 'file' | 'dir'
+}
+
 export interface SessionView {
   id: string
   messages: Message[]
@@ -173,6 +216,7 @@ export interface SessionView {
   origin: SessionOrigin | null
   profile_id: string | null
   usage?: SessionUsage
+  paths?: AuthorizedPath[]
 }
 
 export type Mastery = 'unknown' | 'learning' | 'mastered'
@@ -249,6 +293,8 @@ export interface ChatBody {
   parent_card_id?: string
   /** 父卡的回答文本（父卡没有记录时用） */
   parent_text?: string
+  /** 用户本轮显式引用的文件路径（绝对路径或 ~/...），只读 */
+  files?: string[]
 }
 
 export interface Health {

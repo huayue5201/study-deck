@@ -21,6 +21,19 @@ function persistLang(lang: Lang) {
 }
 
 const EN: Record<string, string> = {
+  '解释': 'Explain',
+  '请先查看这些文件。': 'Please look at these files first.',
+  '询问附件内容，或直接发送让我先阅读':
+    'Ask about these files, or send now and I will read them first',
+  '不用提问，直接{action}这段内容': 'No question needed — {action} this passage',
+  '选中回答中的任意内容，可打开卡片就地{action}；主线对话不会被打断。':
+    'Select anything in an answer to {action} it in a card; the main thread stays intact.',
+  '选中动作': 'Selection action',
+  '浮窗按钮和默认指令': 'Floating button and default prompt',
+  '主动作': 'Action label',
+  '默认指令': 'Default prompt',
+  '提问框提示': 'Ask placeholder',
+  '追问框提示': 'Follow-up placeholder',
   // shell / common
   '新会话': 'New chat',
   '搜索专题或会话': 'Search topics or chats',
@@ -47,17 +60,28 @@ const EN: Record<string, string> = {
   '第 {n} 层': 'Level {n}',
   '主线': 'Main thread',
   '回到：{text}': 'Back to: {text}',
-  '关闭整叠（Esc）': 'Close the stack (Esc)',
-  '已深入 {n} 层，注意上下文与成本': 'Level {n} deep — watch context and cost',
-  '账本': 'Ledger',
+  '关闭卡片': 'Close card',
+  '挂起卡片（Esc）': 'Minimize card (Esc)',
+  '挂起': 'Suspended',
+  '关闭挂起项': 'Dismiss',
+  '卡片': 'Card',
+  '当前深度 {n} 层，注意上下文与成本': 'Depth {n} — watch context and cost',
+  '知识库': 'Knowledge base',
+  '添加附件': 'Add attachment',
+  '移除附件': 'Remove attachment',
+  '条记录': 'entries',
   '本会话累计 token': 'Tokens used in this chat',
   '本会话模板': 'Card template',
+  '本会话可访问': 'Access allowed in this chat',
+  '正在打开文件选择器…': 'Opening file picker…',
+  '未能打开文件选择器，请重试': 'Could not open the file picker. Try again.',
+  '移除访问权限': 'Remove access',
   '新会话默认': 'New chat default',
   '设为新会话默认': 'Make new-chat default',
   '已设为新会话默认': 'Now the new-chat default',
   '新会话默认模板不能删除': 'The new-chat default can’t be deleted',
   '本会话卡片模板': 'Template for this chat',
-  '收起账本': 'Close ledger',
+  '收起知识库': 'Close knowledge base',
   '会话': 'Chat',
   '当前对话模型': 'Current model',
   '未配置模型': 'No model configured',
@@ -114,7 +138,7 @@ const EN: Record<string, string> = {
   '新专题名': 'New topic name',
   '新开会话': 'New chat',
   '新会话名': 'New chat name',
-  '比如：采样定理': 'e.g. Sampling theorem',
+  '比如：一个想深入的主题': 'e.g. A topic you want to go deeper on',
   '会新建一个主线会话，并从《{parent}》的「{quote}」带上起点上下文。原卡片和来源消息都会保留回链。':
     'Creates a new main chat seeded from “{quote}” in {parent}. The card and source message keep their backlinks.',
   '会新开一个独立会话，只带这张卡的问题、回答、引文和起点上下文；不包含追问链或其他分支，也不归入任何专题。原卡片和来源消息都会保留回链。':
@@ -149,12 +173,12 @@ const EN: Record<string, string> = {
   '其它': 'Other',
   '移除': 'Remove',
   '删除专题《{title}》': 'Delete topic “{title}”',
-  '将删除 {nodes} 个学习节点、{relations} 条关系{extra}。账本条目会保留。':
-    'This will delete {nodes} learning node(s), {relations} relation(s){extra}. Ledger entries are kept.',
+  '将删除 {nodes} 个学习节点、{relations} 条关系{extra}。知识库条目会保留。':
+    'This will delete {nodes} learning node(s), {relations} relation(s){extra}. Knowledge base entries are kept.',
   '保留 {n} 个会话，转为普通会话': 'Keep {n} chat(s) as regular chats',
-  '推荐；对话、卡片和账本都不删除。': 'Recommended; chats, cards and ledger are kept.',
+  '推荐；对话、卡片和知识库都不删除。': 'Recommended; chats, cards and knowledge base are kept.',
   '同时删除 {n} 个会话': 'Delete {n} chat(s) too',
-  '会删除这些会话的消息和卡片；账本保留。': 'Deletes these chats’ messages and cards; the ledger is kept.',
+  '会删除这些会话的消息和卡片；知识库保留。': 'Deletes these chats’ messages and cards; the knowledge base is kept.',
   '确认删除': 'Delete',
   '手动创建的专题，没有阅读来源。': 'Manual topic; no reading source.',
   '来源：{title} 中的「{quote}」': 'Source: “{quote}” in {title}',
@@ -226,12 +250,6 @@ const EN: Record<string, string> = {
   '请重新解释这段内容。': 'Explain the selected content again.',
   '请基于这个专题起点，先给我一个 3–5 条的学习地图：每条只写主题、与其它条目的先修关系和目标深度；先不要展开正文，等我确认。':
     'Based on this topic origin, first give me a 3–5 item learning map: each item only needs the subject, its prerequisite relation, and target depth. Do not expand the body yet; wait for my confirmation.',
-  '讲讲采样定理，并指出哪些概念我现在可以不懂':
-    'Explain the sampling theorem, and point out which concepts I can safely skip for now.',
-  '帮我理解 React 的 key 到底在解决什么问题':
-    'Help me understand what problem React keys actually solve.',
-  '我在学 Rust 所有权，给一个我能跑的小例子':
-    'I am learning Rust ownership. Give me a small example I can run.',
   '还没有会话': 'No chats yet.',
   '条': 'msgs',
   '刚刚': 'just now',
@@ -239,7 +257,7 @@ const EN: Record<string, string> = {
   '{n} 小时前': '{n}h ago',
   '{n} 天前': '{n}d ago',
   '原会话': 'original chat',
-  '选中即解释，理解可沉淀': 'Explain in place. Keep what you learn.',
+  '选中内容即可生成卡片，沉淀理解': 'Select text to make a card and keep what you learn.',
   '重命名': 'Rename',
   '再点一次确认删除': 'Click again to confirm delete',
   '来自：{title}': 'From: {title}',
@@ -251,7 +269,7 @@ const EN: Record<string, string> = {
 
   // card
   '继续追问（仅限当前卡片上下文）': 'Follow up (this card only)',
-  '保存到账本': 'Save to ledger',
+  '保存到知识库': 'Save to knowledge base',
   '已保存': 'Saved',
   '重新生成': 'Regenerate',
   '想深入就跟这张卡继续，或展开成新会话': 'Keep following up here, or expand this card into a new chat',
@@ -259,6 +277,38 @@ const EN: Record<string, string> = {
   '打开会话': 'Open chat',
   '拖动卡片可移动': 'Drag to move',
   '出错': 'Error',
+
+  // capabilities
+  '阅读': 'Read',
+  '打开阅读器': 'Open reader',
+  '原文': 'Source',
+  '译文 / 讲解': 'Translation / notes',
+  '朗读原文': 'Read source',
+  '朗读译文': 'Read translation',
+  '停止': 'Stop',
+  '点句子可单句朗读': 'Click a sentence to read it',
+  '正在读：{text}': 'Reading: {text}',
+  '当前浏览器不支持朗读': 'Speech is not available in this browser',
+  '加入 Anki': 'Add to Anki',
+  '预览后写入 Anki': 'Preview, then add to Anki',
+  '等卡片生成完成后再制卡': 'Wait until the card is generated',
+  '已写入 Anki': 'Added to Anki',
+  '写入 Anki': 'Add to Anki',
+  '正在连接 Anki…': 'Connecting to Anki…',
+  '来自当前卡片；写入前可以改字段和标签。': 'From this card. You can edit fields and tags before writing.',
+  '牌组': 'Deck',
+  '标签': 'Tags',
+  '卡片字段不能为空': 'Card fields cannot be empty',
+  '重试': 'Retry',
+  '增强能力': 'Capabilities',
+  '模板只声明要什么，具体由 App 实现': 'The profile only declares capabilities; the app implements them',
+  '双语阅读器（点句朗读）': 'Bilingual reader (click to read)',
+  '原文语言': 'Source language',
+  '译文语言': 'Target language',
+  'Anki 制卡（AnkiConnect）': 'Anki cards (AnkiConnect)',
+  '字段默认 Front=引文、Back=首答；自定义 note type 可在 profiles/*.json 里改 fields。': 'Defaults: Front=quote, Back=answer. Custom note types can override fields in profiles/*.json.',
+
+  '还有 {n} 项需要修正：{problem}': '{n} field(s) need attention: {problem}',
 
   // depth / mastery
   '能调': 'Use',
@@ -278,7 +328,7 @@ const EN: Record<string, string> = {
   '前置依赖': 'Prerequisites',
   '专题起点': 'Topic origin',
   '已删除专题': 'Deleted topic',
-  '导出账本：': 'Export ledger: ',
+  '导出知识库：': 'Export knowledge base: ',
   '数据只存在本机。': 'Data stays on this machine.',
   '清除已保存的 Key': 'Clear saved key',
   '界面语言': 'Interface language',
@@ -288,11 +338,11 @@ const EN: Record<string, string> = {
   'API Key': 'API Key',
   '测试连接': 'Test connection',
 
-  // ledger
+  // knowledge base
   '搜索': 'Search',
   '搜索术语或结论…': 'Search terms or notes…',
-  '还没有条目。关掉一张卡片就会自动记账。':
-    'No entries yet. Closing a card records it automatically.',
+  '还没有条目。在卡片底部点「保存到知识库」才会收录。':
+    'No entries yet. Use “Save to knowledge base” at the bottom of a card.',
   '点击切换掌握程度': 'Click to change mastery',
   '回到来源': 'Back to source',
   '消息': 'Message',
@@ -345,9 +395,9 @@ const EN: Record<string, string> = {
   '会按这个顺序注入「严格按以下小节输出」': 'Injected in this order as “output strictly in these sections”',
   '你是「卡片」…': 'You are the card…',
   '卡片堆（{n} 层）': 'Card stack ({n})',
-  '掀开卡片堆': 'Fan out the pile',
+  '展开卡片堆': 'Expand card stack',
   '这条卡有 {n} 个分支': 'This card has {n} branches',
-  '卡片链': 'Card chain',
+  '卡片路径': 'Card path',
   '第 {n} 层：{text}': 'Level {n}: {text}',
   '切到分支：{text}': 'Switch to branch: {text}',
 }

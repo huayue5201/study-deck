@@ -153,7 +153,7 @@ export function Sidebar({
       <header className="sidebar-head">
         <div>
           <div className="brand">study-deck</div>
-          <div className="tagline">{t('选中即解释，理解可沉淀')}</div>
+          <div className="tagline">{t('选中内容即可生成卡片，沉淀理解')}</div>
         </div>
         <button className="icon sidebar-close" title="收起侧边栏" onClick={onClose}>
           ×

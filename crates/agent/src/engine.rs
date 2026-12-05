@@ -41,8 +41,12 @@ pub async fn run_turn(
         })
         .collect();
 
-    let tool_ctx = tool::ToolContext::new(request.project_root.clone());
-    let specs = tool::specs(tool_ctx.enabled());
+    let mut roots = request.scope_roots.clone();
+    if let Some(root) = request.project_root.clone() {
+        roots.push(root);
+    }
+    let tool_ctx = tool::ToolContext::new(roots, request.files.clone());
+    let specs = tool::specs(tool_ctx.enabled(), tool_ctx.dir_enabled());
     let mut outcome = TurnOutcome::default();
 
     for round in 0..4 {

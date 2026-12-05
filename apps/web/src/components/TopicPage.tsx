@@ -555,7 +555,7 @@ export function TopicPage({
               </button>
             </header>
             <p className="muted promote-note">
-              {t('将删除 {nodes} 个学习节点、{relations} 条关系。账本条目会保留。', {
+              {t('将删除 {nodes} 个学习节点、{relations} 条关系。知识库条目会保留。', {
                 nodes: detail.nodes.length,
                 relations: detail.relations.length,
               })}
@@ -568,7 +568,7 @@ export function TopicPage({
               />
               <span>
                 {t('保留 {n} 个会话，转为普通会话', { n: detail.sessions.length })}
-                <small>{t('推荐；对话、卡片和账本都不删除。')}</small>
+                <small>{t('推荐；对话、卡片和知识库都不删除。')}</small>
               </span>
             </label>
             <label className="delete-option">
@@ -579,7 +579,7 @@ export function TopicPage({
               />
               <span>
                 {t('同时删除 {n} 个会话', { n: detail.sessions.length })}
-                <small>{t('会删除这些会话的消息和卡片；账本保留。')}</small>
+                <small>{t('会删除这些会话的消息和卡片；知识库保留。')}</small>
               </span>
             </label>
             <div className="form-actions">

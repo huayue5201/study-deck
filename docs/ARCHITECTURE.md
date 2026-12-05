@@ -103,7 +103,17 @@ Card（锚点 + 一层解释）
 `ToolContext` 对该目录做 canonicalize，并拒绝 `/` 和用户 home 根目录。
 
 工具只读：`read_file` / `list_dir` / `search_text`。路径解析后必须仍在 root 下，
-敏感文件（`.env`、`.ssh`、`.git`、密钥等）拒绝读取。普通 App 会话没有 cwd 时不挂这些工具。
+敏感文件（`.env`、`.ssh`、`.git`、密钥等）拒绝读取。
+
+普通 App 会话不依赖 cwd：`crates/server/src/paths.rs` 从用户消息中提取路径（引号内
+或空白分隔的 `/...`、`~/...`），canonicalize 后写入 `session_paths`（迁移 20）。
+给文件时同时授权父目录。`TurnSpec.scope_roots` 把本会话授权目录带进
+`TurnRequest.scope_roots`，`ToolContext` 合并 `project_root` 与这些目录；有目录授权
+时开放 `read_file` / `list_dir` / `search_text`。授权只读、仅本会话有效，可在
+`GET/DELETE /api/sessions/{id}/paths` 查看/收回。
+
+「引用文件」按钮调用 `POST /api/pick-files` 打开系统文件选择器，仍保留为快捷方式：显式文件通过 `/api/chat` 的 `files` 进入
+`TurnRequest.files`，即使没有目录授权也只挂 `read_file`。
 
 ## 上下文预算与成本
 
@@ -134,6 +144,11 @@ Agent 在每次请求前做一次保守 token 估算（中文按字、ASCII 按 
 轴叫「理解深度」还是「你要拿它做什么」、分 3 档还是 6 档、按哪几个小节输出。
 范式以 `profiles/*.json` 存放，档位数量由使用者决定（2–9）。换领域只换 JSON，不改代码。
 唯一强制的是每档要有 `stop`（讲到哪停）——没有它，多档就只是多几个标签。
+
+模板的 `selection` 决定选中浮窗的主动作（按钮文案、默认指令、提问/追问占位符）；
+不填回退到「解释」。模板的 `capabilities` 也是声明式的：`reader`（双语对照 + Web Speech 点句朗读）和
+`anki`（AnkiConnect 预览、写卡、用 tag 去重，note id 存 `card_artifacts`）。宿主按能力 id
+决定 UI 和端点，模板不执行代码。未知能力被忽略，老模板不受影响。
 
 **主线提示词按问题类型自适应，而不是一套模板。**
 「能干嘛 / 该不该用 / A 和 B 怎么选」是**广度**问题，该给地图（能干什么 / 不干什么 /

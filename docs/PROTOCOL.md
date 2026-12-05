@@ -163,7 +163,8 @@ macOS 上通过 `CFBundleURLTypes` 注册，`RunEvent::Opened` 接收；应用�
 | PUT | `/api/profiles/active` | `{id}` 设为默认 |
 
 模板存放在数据目录的 `profiles/*.json`，是**文件**不是代码：可以备份、可以分享、可以进版本库。
-内置两份：`tech`（能调/能改/能推）与 `language-en`（认得/会用/用得对）。
+内置两份：`tech`（能调/能改/能推）与 `translation`（直译/自然/传神，带阅读器与 Anki）。
+模板还可以声明 `selection`，决定选中浮窗的按钮和默认指令；不填则回退到「解释」。
 
 卡片请求可以带 `profile_id` 与 `level`；两个都缺省时用当前默认模板的默认档。
 
@@ -173,7 +174,7 @@ macOS 上通过 `CFBundleURLTypes` 注册，`RunEvent::Opened` 接收；应用�
 `level`：请求显式 `level` → 卡片自身的 `level` → 模板默认档
 
 请求显式值排在最前，是为了支持**卡内切换模板**：卡片本来属于 `tech`，在卡里换成
-`language-en` 时前端会带新 `profile_id` + 映射后的 `level` 重新生成这张卡（同一处
+`translation` 时前端会带新 `profile_id` + 映射后的 `level` 重新生成这张卡（同一处
 anchor、同一个父卡下新建一张，和换档走同一条路径）。卡内不做原地改写：答案的
 拆分范式变了，旧正文已经不对应新模板的小节。
 
@@ -183,7 +184,13 @@ anchor、同一个父卡下新建一张，和换档走同一条路径）。卡�
   "default_level": "can_tune", "max_chars": 260,
   "sections": ["一句话定义", "在当前位置的角色", "需要的理解深度", "前置依赖（一层）", "下一步"],
   "levels": [{ "id": "can_use", "label": "能调", "stop": "只给会用所需的…" }],
-  "system": "你是「卡片」…"
+  "system": "你是「卡片」…",
+  "selection": {
+    "action_label": "解释",
+    "default_prompt": "请解释这段内容。",
+    "ask_placeholder": "就这段内容问点什么…",
+    "followup_placeholder": "继续追问（仅限当前卡片上下文）"
+  }
 }
 ```
 

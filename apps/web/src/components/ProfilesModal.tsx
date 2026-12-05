@@ -6,7 +6,13 @@ import {
   updateProfile,
 } from '../lib/api'
 import { useI18n } from '../lib/i18n'
-import type { CardProfile, ProfilesResponse } from '../lib/types'
+import type {
+  AnkiCapability,
+  CardCapabilities,
+  CardProfile,
+  ProfilesResponse,
+  SelectionAction,
+} from '../lib/types'
 
 interface Props {
   profiles: CardProfile[]
@@ -31,6 +37,8 @@ interface Draft {
   sections: string[]
   levels: DraftLevel[]
   system: string
+  selection: SelectionAction
+  capabilities: CardCapabilities
 }
 
 const MIN_LEVELS = 2
@@ -54,7 +62,7 @@ function toDraft(profile: CardProfile): Draft {
     label: profile.label,
     axis_label: profile.axis_label,
     default_level: profile.default_level,
-    max_chars: String(profile.max_chars),
+    max_chars: profile.max_chars > 0 ? String(profile.max_chars) : '',
     sections: [...profile.sections],
     levels: profile.levels.map((level, index) => ({
       key: `${level.id}-${index}`,
@@ -63,6 +71,19 @@ function toDraft(profile: CardProfile): Draft {
       stop: level.stop,
     })),
     system: profile.system,
+    selection: profile.selection ? { ...profile.selection } : {},
+    capabilities: {
+      reader: profile.capabilities?.reader ? { ...profile.capabilities.reader } : undefined,
+      anki: profile.capabilities?.anki
+        ? {
+            ...profile.capabilities.anki,
+            fields: profile.capabilities.anki.fields
+              ? { ...profile.capabilities.anki.fields }
+              : undefined,
+            tags: profile.capabilities.anki.tags ? [...profile.capabilities.anki.tags] : undefined,
+          }
+        : undefined,
+    },
   }
 }
 
@@ -123,11 +144,18 @@ function validateDraft(draft: Draft): string[] {
 }
 
 function toPayload(draft: Draft): Omit<CardProfile, 'id'> {
+  const selection: SelectionAction = {
+    action_label: draft.selection.action_label?.trim() || undefined,
+    default_prompt: draft.selection.default_prompt?.trim() || undefined,
+    ask_placeholder: draft.selection.ask_placeholder?.trim() || undefined,
+    followup_placeholder: draft.selection.followup_placeholder?.trim() || undefined,
+  }
+  const hasSelection = Object.values(selection).some(Boolean)
   return {
     label: draft.label.trim(),
     axis_label: draft.axis_label.trim(),
     default_level: draft.default_level,
-    max_chars: draft.max_chars.trim() === '' ? 0 : Number(draft.max_chars),
+    max_chars: draft.max_chars.trim() === '' ? 260 : Number(draft.max_chars),
     sections: draft.sections.map((section) => section.trim()),
     levels: draft.levels.map((level) => ({
       id: level.id,
@@ -135,6 +163,9 @@ function toPayload(draft: Draft): Omit<CardProfile, 'id'> {
       stop: level.stop.trim(),
     })),
     system: draft.system,
+    selection: hasSelection ? selection : undefined,
+    capabilities:
+      draft.capabilities.reader || draft.capabilities.anki ? draft.capabilities : undefined,
   }
 }
 
@@ -198,6 +229,34 @@ export function ProfilesModal({ profiles, activeId, onReload, onClose }: Props) 
 
   const updateDraft = (patch: Partial<Draft>) => {
     setDraft((current) => (current ? { ...current, ...patch } : current))
+  }
+
+  const updateReader = (patch: { source_lang?: string; target_lang?: string }) => {
+    setDraft((current) => {
+      const reader = current?.capabilities.reader
+      if (!current || !reader) return current
+      return {
+        ...current,
+        capabilities: { ...current.capabilities, reader: { ...reader, ...patch } },
+      }
+    })
+  }
+
+  const updateSelection = (patch: Partial<SelectionAction>) => {
+    setDraft((current) =>
+      current ? { ...current, selection: { ...current.selection, ...patch } } : current,
+    )
+  }
+
+  const updateAnki = (patch: Partial<AnkiCapability>) => {
+    setDraft((current) => {
+      const anki = current?.capabilities.anki
+      if (!current || !anki) return current
+      return {
+        ...current,
+        capabilities: { ...current.capabilities, anki: { ...anki, ...patch } },
+      }
+    })
   }
 
   const updateLevel = (index: number, patch: { label?: string; stop?: string }) => {
@@ -506,6 +565,50 @@ export function ProfilesModal({ profiles, activeId, onReload, onClose }: Props) 
 
                 <section className="profile-block">
                   <div className="profile-block-head">
+                    <strong>{t('选中动作')}</strong>
+                    <span className="muted small">{t('浮窗按钮和默认指令')}</span>
+                  </div>
+                  <div className="profile-grid">
+                    <label className="profile-field">
+                      <span>{t('主动作')}</span>
+                      <input
+                        maxLength={8}
+                        value={draft.selection.action_label ?? ''}
+                        onChange={(event) => updateSelection({ action_label: event.target.value })}
+                        placeholder={t('解释')}
+                      />
+                    </label>
+                    <label className="profile-field">
+                      <span>{t('默认指令')}</span>
+                      <input
+                        value={draft.selection.default_prompt ?? ''}
+                        onChange={(event) => updateSelection({ default_prompt: event.target.value })}
+                        placeholder={t('请解释这段内容。')}
+                      />
+                    </label>
+                    <label className="profile-field">
+                      <span>{t('提问框提示')}</span>
+                      <input
+                        value={draft.selection.ask_placeholder ?? ''}
+                        onChange={(event) => updateSelection({ ask_placeholder: event.target.value })}
+                        placeholder={t('就这段内容问点什么…')}
+                      />
+                    </label>
+                    <label className="profile-field">
+                      <span>{t('追问框提示')}</span>
+                      <input
+                        value={draft.selection.followup_placeholder ?? ''}
+                        onChange={(event) =>
+                          updateSelection({ followup_placeholder: event.target.value })
+                        }
+                        placeholder={t('继续追问（仅限当前卡片上下文）')}
+                      />
+                    </label>
+                  </div>
+                </section>
+
+                <section className="profile-block">
+                  <div className="profile-block-head">
                     <strong>{t('档位')}</strong>
                     <span className="muted small">{t(LEVEL_HINT)}</span>
                   </div>
@@ -614,6 +717,113 @@ export function ProfilesModal({ profiles, activeId, onReload, onClose }: Props) 
                   </button>
                 </section>
 
+                <section className="profile-block">
+                  <div className="profile-block-head">
+                    <strong>{t('增强能力')}</strong>
+                    <span className="muted small">{t('模板只声明要什么，具体由 App 实现')}</span>
+                  </div>
+
+                  <label className="cap-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.capabilities.reader)}
+                      onChange={(event) =>
+                        updateDraft({
+                          capabilities: {
+                            ...draft.capabilities,
+                            reader: event.target.checked
+                              ? { source_lang: 'en', target_lang: 'zh-CN' }
+                              : undefined,
+                          },
+                        })
+                      }
+                    />
+                    <span>{t('双语阅读器（点句朗读）')}</span>
+                  </label>
+                  {draft.capabilities.reader && (
+                    <div className="cap-fields">
+                      <label className="profile-field">
+                        <span>{t('原文语言')}</span>
+                        <input
+                          value={draft.capabilities.reader.source_lang ?? ''}
+                          placeholder="en"
+                          onChange={(event) =>
+                            updateReader({ source_lang: event.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="profile-field">
+                        <span>{t('译文语言')}</span>
+                        <input
+                          value={draft.capabilities.reader.target_lang ?? ''}
+                          placeholder="zh-CN"
+                          onChange={(event) =>
+                            updateReader({ target_lang: event.target.value })
+                          }
+                        />
+                      </label>
+                    </div>
+                  )}
+
+                  <label className="cap-toggle">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.capabilities.anki)}
+                      onChange={(event) =>
+                        updateDraft({
+                          capabilities: {
+                            ...draft.capabilities,
+                            anki: event.target.checked
+                              ? { deck: 'StudyDeck', note_type: 'Basic', tags: ['translation'] }
+                              : undefined,
+                          },
+                        })
+                      }
+                    />
+                    <span>{t('Anki 制卡（AnkiConnect）')}</span>
+                  </label>
+                  {draft.capabilities.anki && (
+                    <div className="cap-fields">
+                      <label className="profile-field">
+                        <span>{t('牌组')}</span>
+                        <input
+                          value={draft.capabilities.anki.deck}
+                          onChange={(event) =>
+                            updateAnki({ deck: event.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="profile-field">
+                        <span>Note type</span>
+                        <input
+                          value={draft.capabilities.anki.note_type}
+                          onChange={(event) =>
+                            updateAnki({ note_type: event.target.value })
+                          }
+                        />
+                      </label>
+                      <label className="profile-field">
+                        <span>{t('标签')}</span>
+                        <input
+                          value={(draft.capabilities.anki.tags ?? []).join(', ')}
+                          placeholder="translation"
+                          onChange={(event) =>
+                            updateAnki({
+                              tags: event.target.value
+                                .split(',')
+                                .map((tag) => tag.trim())
+                                .filter(Boolean),
+                            })
+                          }
+                        />
+                      </label>
+                      <p className="muted small cap-note">
+                        {t('字段默认 Front=引文、Back=首答；自定义 note type 可在 profiles/*.json 里改 fields。')}
+                      </p>
+                    </div>
+                  )}
+                </section>
+
                 <details className="profile-advanced">
                   <summary>{t('高级：系统提示词')}</summary>
                   <textarea
@@ -639,9 +849,20 @@ export function ProfilesModal({ profiles, activeId, onReload, onClose }: Props) 
                 ))}
               </ul>
             )}
-            {error && <p className="err-msg">{error}</p>}
-            {!error && notice && <p className="ok-msg">{notice}</p>}
           </section>
+        </div>
+
+        <div className="profiles-status">
+          {attempted && problems.length > 0 && (
+            <p className="err-msg">
+              {t('还有 {n} 项需要修正：{problem}', {
+                n: problems.length,
+                problem: problems[0],
+              })}
+            </p>
+          )}
+          {error && <p className="err-msg">{error}</p>}
+          {!error && notice && <p className="ok-msg">{notice}</p>}
         </div>
 
         <footer className="profiles-foot">
