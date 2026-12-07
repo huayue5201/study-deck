@@ -1308,6 +1308,44 @@ export default function App() {
     [promote, profileOf, refreshSessions, refreshTopics],
   )
 
+  const selectionPopupRef = useRef<HTMLDivElement>(null)
+  const selectionPointerRef = useRef(false)
+
+  // 选区消失或点到浮窗外面时，浮窗要一起收掉；点浮窗内部则不能误关。
+  useEffect(() => {
+    if (!pending) return
+    const close = () => {
+      setPending(null)
+      setAskDraft('')
+    }
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target
+      if (target instanceof Node && selectionPopupRef.current?.contains(target)) {
+        selectionPointerRef.current = true
+        return
+      }
+      close()
+    }
+    const onPointerUp = () => {
+      selectionPointerRef.current = false
+    }
+    const onSelectionChange = () => {
+      if (selectionPointerRef.current) return
+      const active = document.activeElement
+      if (active instanceof Element && active.closest('.selection-actions')) return
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || !selection.toString().trim()) close()
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp, true)
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp, true)
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  }, [pending])
+
   const handleMouseUp = useCallback(() => {
     const info = readAnchor()
     if (!info) {
@@ -2061,6 +2099,7 @@ export default function App() {
 
       {pending && (
         <div
+          ref={selectionPopupRef}
           className="selection-actions selection-ask"
           style={{
             left: Math.min(
