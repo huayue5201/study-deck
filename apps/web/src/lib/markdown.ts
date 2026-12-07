@@ -58,6 +58,8 @@ renderer.code = ({ text, lang }) => {
     language,
   )}</code></pre></div>`
 }
+// WebKit 会把 <br> 后文本的选区高亮画到上一行；用零高块级行断开代替
+renderer.br = () => '<span class="md-break"></span>'
 marked.use({ renderer })
 
 async function copyText(text: string): Promise<boolean> {

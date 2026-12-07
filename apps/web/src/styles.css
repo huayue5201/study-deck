@@ -947,6 +947,9 @@ button.danger { border-color: #7a2c36; color: #ffb4be; }
    Visual refresh — warm reading desk
    ====================================================================== */
 
+/* WebKit 对 <br> 后面的文本选区会画到上一行；用零高块级行断开代替 <br> */
+.md-break { display: block; height: 0; }
+.md-break + .md-break { height: 1.9em; }
 ::selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
 ::-moz-selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
 
