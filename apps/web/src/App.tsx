@@ -6,6 +6,7 @@ import { PromoteDialog } from './components/PromoteDialog'
 import { TopicPage } from './components/TopicPage'
 import { MessageList } from './components/MessageList'
 import { SessionPaths } from './components/SessionPaths'
+import { SelectionHighlight } from './components/SelectionHighlight'
 import { SuspendedRail, type SuspendedCard } from './components/SuspendedRail'
 import { CardLayer } from './components/CardLayer'
 import { GlossaryPanel } from './components/GlossaryPanel'
@@ -1894,6 +1895,7 @@ export default function App() {
 
   return (
     <div className={`app${docked ? ' with-dock' : ''}${docked && hasFork ? ' with-tree' : ''}`}>
+      <SelectionHighlight />
       {sidebarOpen && (
         <div className="sidebar-backdrop" onClick={() => setSidebarOpen(false)} />
       )}

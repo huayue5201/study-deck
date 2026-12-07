@@ -187,7 +187,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 .send { height: 38px; padding: 0 18px; }
 
 .selection-actions {
-  position: fixed; z-index: 60; display: flex; align-items: center; gap: 6px;
+  position: fixed; z-index: 500; display: flex; align-items: center; gap: 6px;
   padding: 3px; border-radius: 10px; background: var(--panel-2);
   border: 1px solid var(--line); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
   white-space: nowrap;
@@ -950,8 +950,15 @@ button.danger { border-color: #7a2c36; color: #ffb4be; }
 /* WebKit 对 <br> 后面的文本选区会画到上一行；用零高块级行断开代替 <br> */
 .md-break { display: block; height: 0; }
 .md-break + .md-break { height: 1.9em; }
-::selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
-::-moz-selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
+/* WebKit 在非 normal 行高下会把换行行的原生选区画到上一行，改用覆盖层绘制 */
+::selection { background: transparent; color: inherit; }
+::-moz-selection { background: transparent; color: inherit; }
+input::selection, textarea::selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
+input::-moz-selection, textarea::-moz-selection { background: rgba(225, 180, 106, 0.2); color: inherit; }
+.selection-veil { position: fixed; inset: 0; z-index: 100; pointer-events: none; overflow: hidden; }
+.selection-veil span {
+  position: absolute; border-radius: 2px; background: rgba(225, 180, 106, 0.2);
+}
 
 * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
