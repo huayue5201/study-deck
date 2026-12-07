@@ -159,19 +159,6 @@ function resolveLevel(profile: CardProfile, preferred?: string | null): string {
   return profile.levels[0]?.id ?? 'can_tune'
 }
 
-/**
- * 切模板时档位怎么跟随：两套模板的档位 id 不同（can_tune vs use），
- * 按相对位置映射（第一档→第一档，最后一档→最后一档），保留用户原本的深度意图。
- */
-function mapLevelAcrossProfiles(from: CardProfile, level: string | null | undefined, to: CardProfile): string {
-  if (!to.levels.length) return level ?? ''
-  const fromIndex = from.levels.findIndex((item) => item.id === level)
-  if (fromIndex < 0) return resolveLevel(to)
-  const ratio = from.levels.length > 1 ? fromIndex / (from.levels.length - 1) : 0
-  const target = Math.round(ratio * (to.levels.length - 1))
-  return to.levels[Math.max(0, Math.min(target, to.levels.length - 1))].id
-}
-
 /** 解释卡只有在没有讨论时才能复用；讨论属于那张卡自己的线程。 */
 function isReusableCard(card: {
   kind?: string | null
@@ -562,7 +549,6 @@ export default function App() {
   // 卡片栈：祖先在下，当前卡是 card
   const [pending, setPending] = useState<PendingSelection | null>(null)
   const [askDraft, setAskDraft] = useState('')
-  const [copiedSelection, setCopiedSelection] = useState(false)
   const [streamingId, setStreamingId] = useState<string | null>(null)
   useEffect(() => {
     if (!sessionId) {
@@ -1340,16 +1326,14 @@ export default function App() {
       fromCardId: info.cardId,
     })
     setAskDraft('')
-    setCopiedSelection(false)
   }, [])
 
   const copySelection = useCallback(async () => {
     const text = pending?.anchor.quote ?? ''
     if (!text) return
-    if (await copyToClipboard(text)) {
-      setCopiedSelection(true)
-      window.setTimeout(() => setCopiedSelection(false), 1400)
-    }
+    if (!(await copyToClipboard(text))) return
+    setPending(null)
+    setAskDraft('')
   }, [pending])
 
   // 浮层打开后焦点若落在空输入框，⌘C 仍应复制正文选区，而不是空输入框
@@ -1380,48 +1364,12 @@ export default function App() {
   /** 当前卡实际使用的模板（卡自身 profileId 优先，否则会话模板） */
   const cardProfile = useMemo(() => profileOf(card?.profileId), [profileOf, card?.profileId])
   const cardSelection = useMemo(() => selectionOf(cardProfile, t), [cardProfile, t])
-  /** 浮窗动作跟随选区来源：主对话用会话模板，卡片内划词继承父卡模板。 */
-  const pendingProfile = useMemo(() => {
-    const fromCard = pending?.fromCardId
-      ? Object.values(cards).find(
-          (item) => item.localId === pending.fromCardId || item.id === pending.fromCardId,
-        )
-      : null
-    return fromCard?.profileId ? profileOf(fromCard.profileId) : sessionProfile
-  }, [pending?.fromCardId, cards, profileOf, sessionProfile])
-  const pendingSelection = useMemo(() => selectionOf(pendingProfile, t), [pendingProfile, t])
-
-  /**
-   * 卡内切换模板：换模板等于换「怎么读这段内容」，所以按新模板重新生成一张
-   * （和换档同一条路径：同 anchor + 同 parent，服务端建新卡，前端 relink）。
-   */
-  const changeCardProfile = useCallback(
-    (profileId: string) => {
-      if (!card || card.streaming) return
-      const target = profileOf(profileId)
-      if (target.id === cardProfile.id) return
-      const level = mapLevelAcrossProfiles(cardProfile, card.level, target)
-      void runCardAnswer(
-        card.localId,
-        card.anchor,
-        level,
-        card.kind === 'ask'
-          ? card.question
-          : selectionOf(target, t).default_prompt,
-        card.id,
-        card.sourceText,
-        card.parentCardId,
-        card.parentText,
-        'explain',
-        target.id,
-      )
-    },
-    [card, cardProfile, profileOf, runCardAnswer, t],
-  )
+  /** 模板是“下一次划词”的属性：卡内和主对话里的选区都用当前会话模板。 */
+  const pendingSelection = useMemo(() => selectionOf(sessionProfile, t), [sessionProfile, t])
 
   const saveCard = useCallback(async () => {
-    // 流式中的答案不完整，别写进知识库（服务端会自己持久化卡片正文）
-    if (!card || card.streaming || !card.answer.trim() || card.saved) return
+    // 流式中的答案不完整；没有 card_id 就挂不上卡片链，也不能写进知识库。
+    if (!card || !card.id || card.streaming || !card.answer.trim() || card.saved) return
     const owner = profileOf(card.profileId)
     try {
       await saveGlossary({
@@ -1601,6 +1549,8 @@ export default function App() {
       fromCardId && card && (fromCardId === card.id || fromCardId === card.localId) ? card : null
     const parentLocalId = nestingFrom?.localId ?? null
     const parentCardId = nestingFrom?.id ?? null
+    const intendedProfile = profileOf(sessionProfile.id)
+    const intendedProfileId = intendedProfile.id
 
     const sameAnchor = (item: OpenCardState) =>
       item.anchor.message_id === anchor.message_id &&
@@ -1616,21 +1566,26 @@ export default function App() {
       return true
     }
 
-    // 1) 内存里已有同一处划词（同父卡、且是没讨论过的解释卡）：直接跳
+    // 1) 内存里已有同一处划词、同一模板、且没讨论过的解释卡：直接跳
     const memoryHit = Object.values(cards).find(
-      (item) => item.parentLocalId === parentLocalId && sameAnchor(item) && isReusableCard(item),
+      (item) =>
+        item.parentLocalId === parentLocalId &&
+        sameAnchor(item) &&
+        isReusableCard(item) &&
+        profileOf(item.profileId).id === intendedProfileId,
     )
     if (memoryHit && land((item) => item.localId === memoryHit.localId)) return
 
     // 2) 数据库里已有同一处划词（父卡已经有真实 id 才能可靠比对）
     if (!nestingFrom || parentCardId) {
-      // 同一处文字可能在不同模板下生成过多张（切模板会新建一张）：从新到旧找第一张没讨论的
+      // 同一处文字可能在不同模板下生成过多张（切模板会新建一张）：只复用同一模板、从新到旧找第一张没讨论的
       const candidates = sessionCardsRef.current
         .filter(
           (item) =>
             item.session_id === sessionRef.current &&
             sameAnchorRecord(item, anchor, parentCardId) &&
-            (item.kind ?? 'explain') === 'explain',
+            (item.kind ?? 'explain') === 'explain' &&
+            profileOf(item.profile_id).id === intendedProfileId,
         )
         .sort((a, b) => b.created_at.localeCompare(a.created_at))
       for (const existing of candidates) {
@@ -1671,15 +1626,15 @@ export default function App() {
     try {
       const hit = await matchEntry(suggestTerm(anchor.quote))
       if (hit) {
-        const level = resolveLevel(sessionProfile, hit.depth)
+        const level = resolveLevel(intendedProfile, hit.depth)
         const reused: OpenCardState = {
           localId: newLocalId(),
           id: null,
           anchor,
           kind: 'explain',
-          profileId: sessionProfile.id,
+          profileId: intendedProfile.id,
           level,
-          answer: `**已有记录**（${sessionProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是知识库里的旧结论。要重新讲一遍点「重新生成」。`,
+          answer: `**已有记录**（${intendedProfile.levels.find((item) => item.id === level)?.label ?? hit.depth} · ${MASTERY_LABEL[hit.mastery]} · 记于 ${hit.created_at.slice(0, 10)}）\n\n${hit.gist}\n\n> 这是知识库里的旧结论。要重新讲一遍点「重新生成」。`,
           discussion: [],
           streaming: false,
           saved: true,
@@ -1700,18 +1655,14 @@ export default function App() {
     }
 
     // 4) 新卡：先挂节点（有自己的 localId），再发起流式请求
-    // 嵌套展开继承父卡的模板：在翻译卡里划词，不该掉回技术模板
-    const inheritedProfile =
-      (nestingFrom?.profileId
-        ? profiles.find((item) => item.id === nestingFrom.profileId)
-        : null) ?? sessionProfile
-    const level = resolveLevel(inheritedProfile)
+    // 嵌套展开使用当前会话模板；同一处内容已有别的模板时，按当前意图新建
+    const level = resolveLevel(intendedProfile)
     const node: OpenCardState = {
       localId: newLocalId(),
       id: null,
       anchor,
       kind: 'explain',
-      profileId: inheritedProfile.id,
+      profileId: intendedProfile.id,
       level,
       answer: '',
       discussion: [],
@@ -1731,18 +1682,18 @@ export default function App() {
       node.localId,
       anchor,
       level,
-      selectionOf(inheritedProfile, t).default_prompt,
+      selectionOf(intendedProfile, t).default_prompt,
       null,
       sourceText,
       parentCardId,
       nestingFrom?.answer ?? null,
       'explain',
-      inheritedProfile.id,
+      intendedProfile.id,
     )
     } finally {
       openingRef.current = false
     }
-  }, [sessionProfile, profiles, profileOf, addCard, card, cards, focusOn, pending, runCardAnswer, t])
+  }, [sessionProfile, profileOf, addCard, card, cards, focusOn, pending, runCardAnswer, t])
 
   /** 从知识库恢复：切到卡片所属会话，把整条线程按原样重新挂出来 */
   const resumeCard = useCallback(
@@ -2157,7 +2108,7 @@ export default function App() {
             onClick={() => void copySelection()}
             title={t('复制选中内容')}
           >
-            {copiedSelection ? t('已复制') : t('复制')}
+            {t('复制')}
           </button>
           <button
             className="explain-btn"
@@ -2180,7 +2131,8 @@ export default function App() {
         docked={docked}
         profile={cardProfile}
         profiles={profiles}
-        onProfileChange={changeCardProfile}
+        nextProfileId={sessionProfile.id}
+        onProfileChange={(profileId) => void changeSessionProfile(profileId)}
         onClose={() => void closeCard()}
         onMinimize={() => void suspendCard()}
         onJump={(index) => void jumpToLayer(index)}

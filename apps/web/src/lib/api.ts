@@ -113,6 +113,17 @@ export async function pickFiles(): Promise<string[]> {
   return data.paths
 }
 
+/** 用系统默认浏览器打开网页，而不是让当前 app 的 webview 跳走。 */
+export async function openExternal(url: string): Promise<void> {
+  await readJson<{ ok: boolean }>(
+    await api('/api/open-url', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+  )
+}
+
 export async function fetchSessionPaths(id: string): Promise<AuthorizedPath[]> {
   const data = await readJson<{ paths: AuthorizedPath[] }>(
     await api(`/api/sessions/${id}/paths`),

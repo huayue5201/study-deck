@@ -1562,8 +1562,27 @@ impl Store {
     }
 
     /// 这条概念最近一次展开的卡片链（根 → 叶），用于「路径」。
+    /// 一张卡及其全部祖先，根在前。节点被删掉时链自然截断。
+    pub fn card_path(&self, card_id: &str) -> Result<Vec<Card>> {
+        let mut current = Some(card_id.to_string());
+        let mut seen = std::collections::HashSet::new();
+        let mut chain = Vec::new();
+        while let Some(id) = current {
+            if !seen.insert(id.clone()) {
+                break;
+            }
+            let Some(card) = self.card_by_id(&id)? else {
+                break;
+            };
+            current = card.parent_card_id.as_ref().map(|value| value.to_string());
+            chain.push(card);
+        }
+        chain.reverse();
+        Ok(chain)
+    }
+
     pub fn entry_path(&self, entry_id: &str) -> Result<Vec<Card>> {
-        let mut card_id: Option<String> = self
+        let card_id: Option<String> = self
             .conn()
             .query_row(
                 "SELECT card_id FROM encounters WHERE entry_id = ?1 AND card_id IS NOT NULL
@@ -1572,21 +1591,10 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?;
-        let mut chain = Vec::new();
-        let mut guard = 0;
-        while let Some(id) = card_id {
-            guard += 1;
-            if guard > 24 {
-                break;
-            }
-            let Some(card) = self.card_by_id(&id)? else {
-                break;
-            };
-            card_id = card.parent_card_id.as_ref().map(|value| value.to_string());
-            chain.push(card);
+        match card_id {
+            Some(id) => self.card_path(&id),
+            None => Ok(Vec::new()),
         }
-        chain.reverse();
-        Ok(chain)
     }
 
     /// 依赖关系：这条概念是从哪些概念展开来的 / 又催生了哪些概念。

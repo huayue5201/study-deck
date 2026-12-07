@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useI18n } from '../lib/i18n'
+import { renderMarkdown } from '../lib/markdown'
 import {
   deleteEntry,
   fetchDueReviews,
@@ -265,19 +266,49 @@ export function GlossaryPanel(props: Props) {
 
                       <div className="encounter-timeline">
                         {(details[entry.id]?.encounters ?? []).map((hit) => (
-                          <div key={hit.id} className="encounter">
-                            <span className="encounter-time">
-                              {hit.created_at.slice(5, 16).replace('T', ' ')}
-                            </span>
-                            <span className="encounter-level">{hit.level ?? ''}</span>
-                            <span className="encounter-gist">{hit.gist.slice(0, 80)}</span>
-                            {hit.card_id && (
-                              <button
-                                className="link small"
-                                onClick={() => props.onResumeCard(hit.card_id as string)}
-                              >
-                                {t('继续学习')}
-                              </button>
+                          <div key={hit.id} className="encounter-item">
+                            <div className="encounter">
+                              <span className="encounter-time">
+                                {hit.created_at.slice(5, 16).replace('T', ' ')}
+                              </span>
+                              <span className="encounter-level">{hit.level ?? ''}</span>
+                              <span className="encounter-gist">{hit.gist.slice(0, 80)}</span>
+                              {hit.card_id && (
+                                <button
+                                  className="link small"
+                                  onClick={() => props.onResumeCard(hit.card_id as string)}
+                                >
+                                  {t('继续学习')}
+                                </button>
+                              )}
+                            </div>
+                            {(hit.chain?.length ?? 0) > 0 && (
+                              <details className="encounter-chain">
+                                <summary>
+                                  {t('上下文 · {n} 层', { n: hit.chain?.length ?? 0 })}
+                                </summary>
+                                <div className="chain-nodes">
+                                  {hit.chain?.map((node, index) => (
+                                    <article className="chain-node" key={node.id}>
+                                      <header>
+                                        <span className="chain-index">{index + 1}</span>
+                                        <span className="chain-quote">{node.quote}</span>
+                                      </header>
+                                      {node.question && (
+                                        <p className="chain-question">{node.question}</p>
+                                      )}
+                                      {node.answer && (
+                                        <div
+                                          className="chain-answer"
+                                          dangerouslySetInnerHTML={{
+                                            __html: renderMarkdown(node.answer),
+                                          }}
+                                        />
+                                      )}
+                                    </article>
+                                  ))}
+                                </div>
+                              </details>
                             )}
                           </div>
                         ))}
@@ -295,6 +326,11 @@ export function GlossaryPanel(props: Props) {
                         onClick={() => props.onResumeCard(entry.last_card_id as string)}
                       >
                         {t('继续学习')}
+                      </button>
+                    )}
+                    {(entry.encounter_count ?? 0) <= 1 && (
+                      <button className="link" onClick={() => void toggleTimeline(entry)}>
+                        {t('上下文')}
                       </button>
                     )}
                     {entry.source_anchor && (

@@ -249,6 +249,8 @@ export interface Encounter {
   parent_card_id: string | null
   card_id?: string | null
   created_at: string
+  /** 保存这次结论时的完整卡片链；节点删除后自然缺项 */
+  chain?: EntryPathNode[]
 }
 
 export interface MessageHit {
@@ -377,6 +379,10 @@ export interface EntryPathNode {
   id: string
   quote: string
   question: string
+  answer: string
+  profile_id: string | null
+  level: string | null
+  kind: string
   depth: number
 }
 

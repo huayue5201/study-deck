@@ -3,7 +3,7 @@ import { renderMarkdown } from '../lib/markdown'
 import { useI18n } from '../lib/i18n'
 import { isImeComposing } from '../lib/ime'
 import type { Anchor, CardKind, CardProfile, CardTurn } from '../lib/types'
-import { profileColor, profileTint } from '../lib/profileColor'
+import { profileColor } from '../lib/profileColor'
 import { selectionOf } from '../lib/cardSelection'
 import { CardDiscussion } from './CardDiscussion'
 import { CardCapabilities } from './CardCapabilities'
@@ -50,9 +50,11 @@ export interface CardProps {
   treeCards: OpenCardState[]
   /** 当前卡实际使用的模板（已按 card.profileId 解析过） */
   profile: CardProfile
-  /** 可切换的模板列表（>1 时卡内才显示切换器） */
+  /** 全部模板，用于面包屑的模板名提示 */
   profiles: CardProfile[]
-  /** 卡内切换模板：重新按新模板生成当前这段 */
+  /** 后续划词使用的模板（会话模板），和当前卡片模板无关 */
+  nextProfileId: string
+  /** 只切换后续划词模板，不重载当前卡片 */
   onProfileChange: (profileId: string) => void
   onClose: () => void
   /** 挂起：收起卡片层，保留树和当前层，之后可恢复 */
@@ -105,6 +107,7 @@ export function Card({
   treeCards,
   profile,
   profiles,
+  nextProfileId,
   onProfileChange,
   onClose,
   onMinimize,
@@ -136,6 +139,7 @@ export function Card({
   const bodyRef = useRef<HTMLDivElement | null>(null)
   // 划词只认原始正文；讨论区不能触发「就这段再展开」
   const answerRef = useRef<HTMLDivElement | null>(null)
+  const chatRef = useRef<HTMLDivElement | null>(null)
   // 流式跟随的开关：用户上翻就暂停，回到底部再恢复
   const followRef = useRef(true)
   const lastScrollRef = useRef(0)
@@ -214,8 +218,6 @@ export function Card({
   }, [])
 
   const levels = profile.levels
-  const canSwitchProfile = card.kind !== 'ask' && profiles.length > 1
-  const cardTint = profileTint(profile.id, 0.13)
   const cardLine = profileColor(profile.id)
   const selectedLevel =
     levels.find((level) => level.id === card.level) ??
@@ -590,19 +592,23 @@ export function Card({
         }
         onMouseUp={(event) => {
           event.stopPropagation()
-          // 鼠标必须在正文里松开才算划词；点追问/档位/底部按钮时
-          // 正文里残留的旧选区不能再弹出划词浮层
+          // 点追问/档位/底部按钮时，正文里残留的旧选区不能再弹出划词浮层
           const target = event.target as Node | null
-          if (!target || !answerRef.current?.contains(target)) return
-          // 点代码复制、链接等交互元素时，不把残留选区当成新划词
-          if (target instanceof Element && target.closest('button, a, input, textarea, select')) {
+          if (!target || (target instanceof Element && target.closest('button, a, input, textarea, select'))) {
             return
           }
           const selection = window.getSelection()
           if (!selection || selection.isCollapsed || !selection.toString().trim()) return
-          // 只认卡片原始正文里的选区：讨论区/输入框里的残留选区不能弹浮层
-          const node = selection.anchorNode
-          if (!node || !answerRef.current?.contains(node)) return
+          // 只认卡片正文或讨论区里的选区：鼠标落点和选区必须在同一块内容里，
+          // 这样点输入框/空白处时，残留选区不会误触发
+          const contentAt = (node: Node | null) => {
+            if (!node) return null
+            if (answerRef.current?.contains(node)) return answerRef.current
+            if (chatRef.current?.contains(node)) return chatRef.current
+            return null
+          }
+          const area = contentAt(target)
+          if (!area || contentAt(selection.anchorNode) !== area) return
           onSelectInCard()
         }}
       >
@@ -669,10 +675,7 @@ export function Card({
         </button>
       </header>
 
-      <nav
-        className={`card-crumbs${chain.length === 1 ? ' single' : ''}`}
-        aria-label={t('卡片路径')}
-      >
+      <nav className="card-crumbs" aria-label={t('卡片路径')}>
         <button className="crumb home" onClick={onBackToMain}>
           {t('主线')}
         </button>
@@ -686,7 +689,7 @@ export function Card({
               title={`${node.anchor.quote}\n${node.question}\n${t('模板')}：${profiles.find((item) => item.id === node.profileId)?.label ?? profile.label}`}
             >
               <span className="crumb-num">L{index + 1}</span>
-              {labelOf(node, chain.length === 1 ? 80 : 20)}
+              {labelOf(node, 18)}
             </button>
           </span>
         ))}
@@ -747,24 +750,18 @@ export function Card({
       )}
 
       {card.kind !== 'ask' && (
-        <div className={`card-depth${longList ? ' long' : ''}${canSwitchProfile ? ' with-profile' : ''}`}>
-          {canSwitchProfile && (
+        <div className={`card-depth${longList ? ' long' : ''}${profiles.length > 1 ? ' with-profile' : ''}`}>
+          {profiles.length > 1 && (
             <select
               className="card-profile-select"
-              value={profile.id}
-              title={`${t('模板')}：${profile.label}`}
-              style={{
-                color: cardLine,
-                borderColor: profileTint(profile.id, 0.32),
-                background: cardTint,
-              }}
-              disabled={card.streaming}
+              value={nextProfileId}
+              title={t('模板')}
               onChange={(event) => onProfileChange(event.target.value)}
             >
-              {profiles.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
+                {profiles.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
               ))}
             </select>
           )}
@@ -822,7 +819,7 @@ export function Card({
               ),
             }}
           />
-          <CardDiscussion turns={card.discussion} />
+          <CardDiscussion turns={card.discussion} rootRef={chatRef} />
         </div>
         {/* 影子只覆盖正文，不盖住头部/面包屑/底栏，避免整卡闪一下 */}
         {ghost && (
@@ -873,7 +870,7 @@ export function Card({
               {t('重新生成')}
             </button>
           )}
-          <button onClick={onSave} disabled={card.saved || card.streaming || !card.answer}>
+          <button onClick={onSave} disabled={card.saved || card.streaming || !card.id || !card.answer}>
             {card.saved ? t('已保存') : t('保存到知识库')}
           </button>
           {card.promotedSessionId ? (

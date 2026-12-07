@@ -1,5 +1,7 @@
 import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/common'
 import { marked } from 'marked'
+import { openExternal } from './api'
 
 marked.setOptions({ gfm: true, breaks: true })
 
@@ -29,18 +31,32 @@ function copyLabel(state: 'idle' | 'copied' | 'error'): string {
   return en ? 'Copy' : '复制'
 }
 
+function highlightCode(text: string, language: string): string {
+  if (!language || language === 'text' || !hljs.getLanguage(language)) {
+    return escapeHtml(text)
+  }
+  try {
+    return hljs.highlight(text, { language, ignoreIllegals: true }).value
+  } catch {
+    return escapeHtml(text)
+  }
+}
+
 const renderer = new marked.Renderer()
 renderer.code = ({ text, lang }) => {
   const language = (lang || '').match(/^[A-Za-z0-9_+#.-]*/)?.[0] ?? ''
   const label = language || 'text'
-  const codeClass = language ? ` class="language-${escapeHtml(language)}"` : ''
+  const codeClass = language ? ` class="hljs language-${escapeHtml(language)}"` : ' class="hljs"'
   return `<div class="code-block"><div class="code-head"><span class="code-lang">${escapeHtml(
     label,
   )}</span><button type="button" class="code-copy" data-state="idle" aria-label="${escapeHtml(
     copyLabel('idle'),
   )}" title="${escapeHtml(copyLabel('idle'))}">${COPY_ICON}<span class="code-copy-label">${escapeHtml(
     copyLabel('idle'),
-  )}</span></button></div><pre><code${codeClass}>${escapeHtml(text)}</code></pre></div>`
+  )}</span></button></div><pre><code${codeClass}>${highlightCode(
+    text,
+    language,
+  )}</code></pre></div>`
 }
 marked.use({ renderer })
 
@@ -98,10 +114,40 @@ function installCodeCopy() {
 
 installCodeCopy()
 
+let externalLinksInstalled = false
+function installExternalLinks() {
+  if (externalLinksInstalled || typeof document === 'undefined') return
+  externalLinksInstalled = true
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented) return
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const anchor = target.closest<HTMLAnchorElement>('a[href]')
+    if (!anchor) return
+
+    let url: URL
+    try {
+      url = new URL(anchor.getAttribute('href') ?? '', window.location.href)
+    } catch {
+      return
+    }
+    if (url.origin === window.location.origin) return
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return
+
+    event.preventDefault()
+    void openExternal(url.href).catch(() => {
+      window.open(url.href, '_blank', 'noopener,noreferrer')
+    })
+  })
+}
+
+installExternalLinks()
+
 export function renderMarkdown(text: string): string {
   const html = marked.parse(text, { async: false }) as string
   return DOMPurify.sanitize(html, { ADD_ATTR: ['data-state'] })
 }
+
 
 /** 去掉 markdown 记号，压成一行纯文本（列表/摘要用） */
 export function stripMarkdown(text: string): string {

@@ -278,6 +278,7 @@ pub async fn run_with_ready(
         .route("/api/topics/{id}/outline/parse", post(parse_topic_outline))
         .route("/api/chat", post(chat))
         .route("/api/pick-files", post(pick_files))
+        .route("/api/open-url", post(open_url))
         .route("/api/ask", post(ask))
         .route("/api/turns", get(list_turns))
         .route("/api/turns/{id}", get(get_turn))
@@ -374,12 +375,28 @@ async fn static_handler(State(state): State<Arc<AppState>>, uri: Uri) -> Respons
         if path == "index.html" {
             body = inject_token(body, &state.token);
         }
-        return ([(header::CONTENT_TYPE, mime.as_ref().to_string())], body).into_response();
+        // index.html 必须每次回源，否则升级后 WebView 会继续加载旧 JS。
+        let cache = if path == "index.html" {
+            "no-store"
+        } else {
+            "public, max-age=31536000, immutable"
+        };
+        return (
+            [
+                (header::CONTENT_TYPE, mime.as_ref().to_string()),
+                (header::CACHE_CONTROL, cache.to_string()),
+            ],
+            body,
+        )
+            .into_response();
     }
 
     match Assets::get("index.html") {
         Some(file) => (
-            [(header::CONTENT_TYPE, "text/html; charset=utf-8".to_string())],
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
             inject_token(file.data.into_owned(), &state.token),
         )
             .into_response(),
@@ -1735,6 +1752,52 @@ async fn pick_files() -> Response {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct OpenUrlBody {
+    url: String,
+}
+
+/// 只接受普通网页链接，避免把任意 scheme 交给系统打开。
+fn external_url(value: &str) -> Option<String> {
+    let url = reqwest::Url::parse(value.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return None;
+    }
+    Some(url.to_string())
+}
+
+/// 用系统默认浏览器打开链接，而不是让 Tauri 当前 webview 跳走。
+async fn open_url(Json(body): Json<OpenUrlBody>) -> Response {
+    let Some(url) = external_url(&body.url) else {
+        return api_error(StatusCode::BAD_REQUEST, "只支持 http/https 链接");
+    };
+
+    #[cfg(target_os = "macos")]
+    let command = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let command = "xdg-open";
+    #[cfg(target_os = "windows")]
+    let mut command = tokio::process::Command::new("cmd");
+    #[cfg(target_os = "windows")]
+    command.args(["/C", "start", "", &url]);
+    #[cfg(not(target_os = "windows"))]
+    let mut command = tokio::process::Command::new(command);
+    #[cfg(not(target_os = "windows"))]
+    command.arg(&url);
+
+    match command.status().await {
+        Ok(status) if status.success() => Json(json!({ "ok": true })).into_response(),
+        Ok(status) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("浏览器启动失败：{status}"),
+        ),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("浏览器启动失败：{err}"),
+        ),
+    }
+}
+
 fn authorized_paths(state: &AppState, session_id: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let stored = state.store.session_paths(session_id).unwrap_or_default();
     let mut roots = Vec::new();
@@ -2515,23 +2578,53 @@ async fn entry_detail(
     let Some(entry) = entry else {
         return api_error(StatusCode::NOT_FOUND, "entry not found");
     };
+    let path_node = |card: &Card| {
+        json!({
+            "id": card.id,
+            "quote": card.anchor.quote,
+            "question": card.question,
+            "answer": card.answer,
+            "profile_id": card.profile_id,
+            "level": card.level,
+            "kind": card.kind.as_str(),
+            "depth": card.stack_depth,
+        })
+    };
     let encounters = match state.store.entry_encounters(&id) {
         Ok(encounters) => encounters,
         Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
-    };
+    }
+    .into_iter()
+    .map(|hit| {
+        // 每条遭遇都带保存时那张卡的完整面包屑，节点删掉后这里自然缺项。
+        let chain = hit
+            .card_id
+            .as_deref()
+            .and_then(|card_id| state.store.card_path(card_id).ok())
+            .unwrap_or_default()
+            .iter()
+            .map(&path_node)
+            .collect::<Vec<_>>();
+        json!({
+            "id": hit.id,
+            "entry_id": hit.entry_id,
+            "gist": hit.gist,
+            "profile_id": hit.profile_id,
+            "level": hit.level,
+            "session_id": hit.session_id,
+            "parent_card_id": hit.parent_card_id,
+            "card_id": hit.card_id,
+            "created_at": hit.created_at,
+            "chain": chain,
+        })
+    })
+    .collect::<Vec<_>>();
     let path = state
         .store
         .entry_path(&id)
         .unwrap_or_default()
-        .into_iter()
-        .map(|card| {
-            json!({
-                "id": card.id,
-                "quote": card.anchor.quote,
-                "question": card.question,
-                "depth": card.stack_depth,
-            })
-        })
+        .iter()
+        .map(&path_node)
         .collect::<Vec<_>>();
     let (parents, children) = state.store.entry_relations(&id).unwrap_or_default();
     let all = state.store.all_entries().unwrap_or_default();
