@@ -543,7 +543,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
   padding: 10px 17px 14px;
   position: relative;
   overflow-y: auto; overscroll-behavior: contain;
-  font-family: var(--font-reading); font-size: 15px; line-height: 1.8;
+  font-family: var(--font-reading); font-size: 15px; line-height: 1.9;
   color: var(--text-soft);
 }
 .card-body-inner { display: block; }
@@ -551,7 +551,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 .card-body :is(ul, ol) { padding-left: 1.35em; }
 .card-body li { margin: 5px 0; }
 .card-body li::marker { color: var(--faint); }
-.card-body :is(h1, h2, h3, h4) { font-family: var(--font-ui); color: var(--text); line-height: 1.45; }
+.card-body :is(h1, h2, h3, h4) { font-family: var(--font-ui); color: var(--text); line-height: 1.55; }
 .card-body h1 { font-size: 19px; margin: 18px 0 8px; }
 .card-body h2 { font-size: 16.5px; margin: 18px 0 7px; }
 .card-body h3 { font-size: 15.5px; margin: 15px 0 6px; }
@@ -585,7 +585,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 }
 .card-chat .msg { margin: 0 0 20px; }
 .card-chat .msg:last-child { margin-bottom: 0; }
-.card-chat .msg-assistant .msg-body { font-size: 15px; line-height: 1.85; }
+.card-chat .msg-assistant .msg-body { font-size: 15px; line-height: 1.9; }
 .card-chat .msg-user .msg-body { font-size: 14px; }
 .card-chat .msg-body :is(p, ul, ol) { margin-bottom: 10px; }
 .card-chat .msg-body :is(p, ul, ol):last-child { margin-bottom: 0; }
@@ -601,7 +601,7 @@ button.icon { border: none; background: transparent; font-size: 18px; line-heigh
 }
 .card-ghost-body {
   overflow: hidden;
-  font-family: var(--font-reading); font-size: 15px; line-height: 1.8;
+  font-family: var(--font-reading); font-size: 15px; line-height: 1.9;
   color: var(--text-soft);
 }
 @keyframes ghost-out {
